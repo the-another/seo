@@ -13,6 +13,7 @@ use TheAnother\Plugin\SEO\Admin\MigrationNotice;
 use TheAnother\Plugin\SEO\Admin\SettingsPage;
 use TheAnother\Plugin\SEO\Analytics\ConsentAssets;
 use TheAnother\Plugin\SEO\Analytics\ConsentMode;
+use TheAnother\Plugin\SEO\Analytics\OrderAttributionConsent;
 use TheAnother\Plugin\SEO\Analytics\TagOutput;
 use TheAnother\Plugin\SEO\Analytics\TagRegistry;
 use TheAnother\Plugin\SEO\Analytics\TagResolver;
@@ -285,6 +286,10 @@ class Plugin {
 			)
 		);
 		$c->register(
+			'order_attribution_consent',
+			fn( Container $c ) => new OrderAttributionConsent( $c->get( 'consent_mode' ) )
+		);
+		$c->register(
 			'consent_assets',
 			fn( Container $c ) => new ConsentAssets(
 				$c->get( 'consent_mode' ),
@@ -318,6 +323,7 @@ class Plugin {
 		$this->container->get( 'verification_file_server' )->init( $hook_manager );
 		$this->container->get( 'tag_output' )->init( $hook_manager );
 		$this->container->get( 'consent_assets' )->init( $hook_manager );
+		$this->container->get( 'order_attribution_consent' )->init( $hook_manager );
 
 		if ( is_admin() ) {
 			$this->container->get( 'metabox' )->init( $hook_manager );
