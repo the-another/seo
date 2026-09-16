@@ -34,15 +34,19 @@ The initial index backfill runs in background batches via Action Scheduler, so a
 
 This plugin can load third-party scripts, but only when you configure them. With no IDs entered, the plugin contacts no external service.
 
+With the consent gate switched on (Settings → The Another SEO → Consent), none of the services below is contacted until a visitor accepts the category it belongs to. Their snippets are still written into the page, but inert — a browser neither runs them nor fetches anything they reference — and they start only once that visitor has agreed. Until then, and for anyone who refuses, no request reaches any of these companies. The `<noscript>` fallbacks described below are not emitted at all while the gate is on, because a visitor without JavaScript cannot be asked and so cannot have agreed. With the gate off, everything below loads on every page view as it always has.
+
+If your store uses WooCommerce order attribution, that is gated too: the `sbjs_*` cookies it sets to record the campaign a visitor arrived on are held back until the visitor accepts marketing, and removed again if they withdraw. Orders placed before a visitor accepts carry no attribution, which is what gating it means.
+
 **Google Analytics (GA4), Google Tag Manager and Google Ads**
 
-Loaded only when you enter a GA4 Measurement ID, a Tag Manager Container ID, or a Google Ads Conversion ID on the Webmaster Tools settings tab. These scripts are served from `googletagmanager.com` (`/gtag/js`, `/gtm.js`, `/ns.html`) and send your visitors' IP address, user agent, and the URL being viewed to Google. GA4 and Tag Manager use this for analytics measurement; Google Ads uses it for conversion measurement and remarketing — a different purpose, which is why the plugin treats a Google Ads ID as a marketing tag rather than an analytics one when honouring your visitors' consent choices.
+Loaded only when you enter a GA4 Measurement ID, a Tag Manager Container ID, or a Google Ads Conversion ID on the Webmaster Tools settings tab. These scripts are served from `googletagmanager.com` (`/gtag/js` and `/gtm.js`, plus `/ns.html` for the no-JavaScript fallback, which the consent gate suppresses when it is on) and send your visitors' IP address, user agent, and the URL being viewed to Google. GA4 and Tag Manager use this for analytics measurement; Google Ads uses it for conversion measurement and remarketing — a different purpose, which is why the plugin treats a Google Ads ID as a marketing tag rather than an analytics one when honouring your visitors' consent choices.
 
 Terms of service: https://policies.google.com/terms — Privacy policy: https://policies.google.com/privacy
 
 **Meta Pixel**
 
-Loaded only when you enter a Meta Pixel ID on the Webmaster Tools settings tab. The script is served from `connect.facebook.net` and sends your visitors' IP address, user agent, the URL being viewed, and any Meta cookies already present in the browser to Meta, which uses them for advertising measurement and ad targeting. A tracking image is also requested from `facebook.com/tr`.
+Loaded only when you enter a Meta Pixel ID on the Webmaster Tools settings tab. The script is served from `connect.facebook.net` and sends your visitors' IP address, user agent, the URL being viewed, and any Meta cookies already present in the browser to Meta, which uses them for advertising measurement and ad targeting. A tracking image is also requested from `facebook.com/tr` as the no-JavaScript fallback, which the consent gate suppresses when it is on.
 
 Terms of service: https://www.facebook.com/legal/terms/businesstools — Privacy policy: https://www.facebook.com/privacy/policy/
 
