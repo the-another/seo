@@ -257,7 +257,7 @@ class Plugin {
 			'verification_file_server',
 			fn( Container $c ) => new VerificationFileServer( $c->get( 'settings' ), $c->get( 'domain_registry' ) )
 		);
-		$c->register( 'tag_registry', fn() => new TagRegistry() );
+		$c->register( 'tag_registry', fn( Container $c ) => new TagRegistry( $c->get( 'settings' ) ) );
 		$c->register(
 			'tag_resolver',
 			fn( Container $c ) => new TagResolver(

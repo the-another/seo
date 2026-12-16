@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-16
+
+### Added
+
+- A GA4 cross-domain linker setting: a list of domains passed to the Google tag's `linker` config so visits that cross between your sites keep one session. Filterable through `taseo_ga4_linker_domains`. Empty by default, so the output is unchanged until you set it. ([#23](https://github.com/the-another/seo/issues/23))
+
+### Changed
+
+- CI pins wp-cli to 2.12.0.
+- "Tested up to" is now WordPress 7.2.
+
 ## [1.5.0] - 2026-09-13
 
 ### Added
@@ -149,7 +160,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Breadcrumbs block.
 - Chunked static XML sitemaps.
 
-[Unreleased]: https://github.com/the-another/seo/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/the-another/seo/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/the-another/seo/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/the-another/seo/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/the-another/seo/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/the-another/seo/compare/v1.2.2...v1.3.0

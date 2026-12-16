@@ -162,4 +162,49 @@ class GtagTransportTest extends TestCase {
 
 		$this->assertSame( '', (string) ob_get_clean() );
 	}
+
+	private function transport_with_linker( array $stored ): GtagTransport {
+		$settings = \Mockery::mock( \TheAnother\Plugin\SEO\Settings\Settings::class );
+		$settings->shouldReceive( 'get_ga4_linker_domains' )->andReturn( $stored );
+
+		return new GtagTransport( $settings );
+	}
+
+	public function test_empty_linker_list_leaves_output_unchanged(): void {
+		$this->transport_with_linker( array() )->emit_primary( array( 'ga4' => array( 'G-ABCD1234' ) ) );
+
+		$this->assertSame(
+			"window.dataLayer = window.dataLayer || [];\nfunction gtag(){dataLayer.push(arguments);}\ngtag('js', new Date());\ngtag('config', 'G-ABCD1234');\n",
+			$this->inline['taseo-gtag']
+		);
+	}
+
+	public function test_linker_domains_are_added_to_ga4_config_only(): void {
+		$this->transport_with_linker( array( 'www.a.com', 'dash.b.org' ) )->emit_primary(
+			array(
+				'ga4'        => array( 'G-ABCD1234' ),
+				'google_ads' => array( 'AW-123456789' ),
+			)
+		);
+
+		$js = $this->inline['taseo-gtag'];
+
+		$this->assertStringContainsString( "gtag('config', 'G-ABCD1234', {\"linker\":{\"domains\":[\"www.a.com\",\"dash.b.org\"]}});", $js );
+		$this->assertStringContainsString( "gtag('config', 'AW-123456789');", $js );
+	}
+
+	public function test_filter_supplies_and_sanitizes_linker_domains_and_merges_existing_params(): void {
+		Filters\expectApplied( 'taseo_ga4_linker_domains' )->once()->with( array() )->andReturn( array( 'www.c.com', '"></script>' ) );
+		Filters\expectApplied( 'taseo_analytics_gtag_config' )->once()->andReturn(
+			array( 'G-ABCD1234' => array( 'send_page_view' => false, 'linker' => array( 'domains' => array( 'old.com' ), 'accept_incoming' => true ) ) )
+		);
+
+		( new GtagTransport() )->emit_primary( array( 'ga4' => array( 'G-ABCD1234' ) ) );
+
+		$this->assertStringContainsString(
+			'{"send_page_view":false,"linker":{"domains":["old.com","www.c.com"],"accept_incoming":true}}',
+			$this->inline['taseo-gtag']
+		);
+		$this->assertStringNotContainsString( 'script', str_replace( 'send_page_view', '', $this->inline['taseo-gtag'] ) );
+	}
 }

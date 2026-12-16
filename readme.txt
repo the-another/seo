@@ -2,9 +2,9 @@
 Contributors: theanother, ziontrooper
 Tags: seo, open graph, schema, sitemap, breadcrumbs
 Requires at least: 6.9
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.3
-Stable tag: 1.5.0
+Stable tag: 1.6.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,11 @@ Reinstalling after a delete works fine — activation recreates the tables and t
 
 == Changelog ==
 
+
+
+= 1.6.0 - 2026-12-16 =
+* Add: A GA4 cross-domain linker setting. List the domains that should share one Google Analytics session and the Google tag links visits across them. Developers can also change the list with the `taseo_ga4_linker_domains` filter. It is empty by default, so nothing changes until you set it.
+* Tweak: Tested with WordPress 7.2, and the test pipeline now pins wp-cli 2.12.0.
 
 = 1.5.0 - 2026-09-13 =
 * Add: Google Ads and Bing UET tracking. Both have their own field on the Webmaster tab, they work per brand domain like the existing tracking IDs, and a blank field inherits the default domain's value. Google Ads shares the same Google tag the GA4 field uses, so if you also use GA4, switching it on adds a line to that same script rather than loading a second copy of it.

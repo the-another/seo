@@ -12,6 +12,7 @@ use TheAnother\Plugin\SEO\Analytics\Transport\BingUetTransport;
 use TheAnother\Plugin\SEO\Analytics\Transport\GtagTransport;
 use TheAnother\Plugin\SEO\Analytics\Transport\GtmTransport;
 use TheAnother\Plugin\SEO\Analytics\Transport\MetaPixelTransport;
+use TheAnother\Plugin\SEO\Settings\Settings;
 
 /**
  * Class TagRegistry
@@ -46,9 +47,11 @@ class TagRegistry {
 	 * Constructor.
 	 *
 	 * @since 1.5.0
+	 *
+	 * @param Settings|null $settings Plugin settings, for the GA4 linker domains.
 	 */
-	public function __construct() {
-		$gtag = new GtagTransport();
+	public function __construct( ?Settings $settings = null ) {
+		$gtag = new GtagTransport( $settings );
 
 		$types = array(
 			new TagType(
