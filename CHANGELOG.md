@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- A rescan/backfill chain now survives a killed worker. When the progress option says a chain is in flight but no batch action is pending or running (the worker was replaced mid-batch and Action Scheduler marked the action failed), the chain is re-enqueued from its saved position, on Action Scheduler's failure hooks and on the 5-minute sitemap sweep. At most 5 re-enqueues per unchanged position, so a batch that fails the same way every time stops. ([#28](https://github.com/the-another/seo/issues/28))
+- One backfill batch stops after 120 seconds and hands the rest of its slice to the next action, well inside Action Scheduler's 300-second failure window. ([#28](https://github.com/the-another/seo/issues/28))
+
+### Changed
+
+- `wp taseo rescan` resumes an interrupted chain of the same mode instead of starting over; `--restart` starts from the first post. The admin "Rescan everything" button, installs and permalink-structure changes still always restart. ([#28](https://github.com/the-another/seo/issues/28))
+
 ## [1.6.0] - 2026-12-16
 
 ### Added

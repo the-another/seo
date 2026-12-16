@@ -18,7 +18,8 @@ use WP_CLI;
  *
  * Dispatches the backfill chain that re-syncs every post and term. The work
  * itself is unchanged from the admin button; what this adds is a choice of
- * mode and the option to block until the chain drains.
+ * mode, resuming an interrupted chain, and the option to block until the
+ * chain drains.
  *
  * @since 1.1.0
  */
@@ -62,6 +63,11 @@ class RescanCommand {
 	 *   - permalink
 	 * ---
 	 *
+	 * [--restart]
+	 * : Start from the first post even when an interrupted chain of the same
+	 * mode left a saved position. Without it, that chain resumes where it
+	 * stopped.
+	 *
 	 * [--wait]
 	 * : Drive the queue and block until the chain drains.
 	 *
@@ -74,6 +80,9 @@ class RescanCommand {
 	 *     # every sitemap chunk dirty and re-triggers integrations listening
 	 *     # for it. `full` fires nothing on completion.
 	 *     wp taseo rescan --mode=permalink --wait
+	 *
+	 *     # Throw away an interrupted chain's position and start over.
+	 *     wp taseo rescan --mode=permalink --restart
 	 *
 	 * @param array<int, string>    $args       Positional args (unused).
 	 * @param array<string, string> $assoc_args Associative args.
@@ -98,9 +107,20 @@ class RescanCommand {
 			return;
 		}
 
-		$this->backfill->dispatch( $mode );
+		$restart = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'restart', false );
+		$result  = $this->backfill->dispatch( $mode, ! $restart );
 
-		WP_CLI::success( sprintf( 'Rescan dispatched in %s mode.', $mode ) );
+		if ( IndexableBackfill::DISPATCH_RESUMED === $result ) {
+			WP_CLI::success(
+				sprintf(
+					'Rescan resumed in %s mode at %d%%. Pass --restart to start over.',
+					$mode,
+					(int) $this->backfill->get_progress()['percentage']
+				)
+			);
+		} else {
+			WP_CLI::success( sprintf( 'Rescan dispatched in %s mode.', $mode ) );
+		}
 
 		// get_flag_value(), not isset(): --no-wait sets the key to false, and
 		// isset() would read that as a request to wait.
