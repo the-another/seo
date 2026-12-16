@@ -43,6 +43,22 @@ class IndexableBackfillTest extends TestCase {
 		$this->backfill = new IndexableBackfill( $this->sync, $this->settings );
 	}
 
+	/**
+	 * A backfill whose clock returns the given readings in turn (the last one
+	 * repeats), for driving the per-batch time budget.
+	 *
+	 * @param array<int, float> $readings Clock readings in seconds.
+	 */
+	private function backfill_with_clock( array $readings ): IndexableBackfill {
+		return new IndexableBackfill(
+			$this->sync,
+			$this->settings,
+			static function () use ( &$readings ): float {
+				return count( $readings ) > 1 ? array_shift( $readings ) : $readings[0];
+			}
+		);
+	}
+
 	protected function tearDown(): void {
 		Monkey\tearDown();
 		parent::tearDown();
@@ -280,5 +296,245 @@ class IndexableBackfillTest extends TestCase {
 		$this->assertSame( 100, $progress['total'] );
 		$this->assertSame( 100, $progress['processed'] );
 		$this->assertSame( 100.0, $progress['percentage'] );
+	}
+
+	// ---------------------------------------------------------------------
+	// Self-heal (#28): a chain whose action died is re-enqueued from its
+	// saved progress.
+	// ---------------------------------------------------------------------
+
+	public function test_heal_reenqueues_a_failed_chain_from_saved_progress(): void {
+		// The production case: a deploy killed the worker mid-batch, Action
+		// Scheduler marked the action failed, and the progress option was
+		// left at its last position with nothing queued.
+		Functions\expect( 'get_option' )
+			->once()
+			->with( IndexableBackfill::PROGRESS_OPTION, false )
+			->andReturn( array( 'phase' => 'posts', 'last_id' => 19015, 'mode' => 'permalink' ) );
+		Functions\expect( 'as_has_scheduled_action' )
+			->once()
+			->with( IndexableBackfill::HOOK, null, IndexableBackfill::GROUP )
+			->andReturn( false );
+		Functions\expect( 'update_option' )
+			->once()
+			->with(
+				IndexableBackfill::PROGRESS_OPTION,
+				array(
+					'phase'         => 'posts',
+					'last_id'       => 19015,
+					'mode'          => 'permalink',
+					'heal_position' => 'posts:19015',
+					'heals'         => 1,
+				)
+			);
+		Functions\expect( 'as_enqueue_async_action' )
+			->once()
+			->with( IndexableBackfill::HOOK, array( 'mode' => 'permalink' ), IndexableBackfill::GROUP );
+
+		$this->assertTrue( $this->backfill->heal() );
+	}
+
+	public function test_heal_accepts_the_arguments_action_scheduler_failure_hooks_pass(): void {
+		// action_scheduler_failed_action passes ($action_id, $timeout); the
+		// callback must not choke on them.
+		Functions\when( 'get_option' )->justReturn( false );
+		Functions\expect( 'as_enqueue_async_action' )->never();
+
+		$this->assertFalse( call_user_func( array( $this->backfill, 'heal' ), 18286498, 300 ) );
+	}
+
+	public function test_heal_is_a_noop_without_a_chain_in_flight(): void {
+		Functions\expect( 'get_option' )->once()->andReturn( false );
+		Functions\expect( 'as_has_scheduled_action' )->never();
+		Functions\expect( 'as_enqueue_async_action' )->never();
+
+		$this->assertFalse( $this->backfill->heal() );
+	}
+
+	public function test_heal_leaves_a_live_chain_alone(): void {
+		// Pending or running batch: the chain is alive, a second action
+		// would fork it.
+		Functions\expect( 'get_option' )->once()->andReturn( array( 'phase' => 'posts', 'last_id' => 500, 'mode' => 'full' ) );
+		Functions\expect( 'as_has_scheduled_action' )->once()->andReturn( true );
+		Functions\expect( 'update_option' )->never();
+		Functions\expect( 'as_enqueue_async_action' )->never();
+
+		$this->assertFalse( $this->backfill->heal() );
+	}
+
+	public function test_heal_counts_repeat_attempts_at_the_same_position(): void {
+		Functions\expect( 'get_option' )->once()->andReturn(
+			array( 'phase' => 'terms', 'last_id' => 40, 'mode' => 'full', 'heal_position' => 'terms:40', 'heals' => 2 )
+		);
+		Functions\expect( 'as_has_scheduled_action' )->once()->andReturn( false );
+		Functions\expect( 'update_option' )
+			->once()
+			->with(
+				IndexableBackfill::PROGRESS_OPTION,
+				array( 'phase' => 'terms', 'last_id' => 40, 'mode' => 'full', 'heal_position' => 'terms:40', 'heals' => 3 )
+			);
+		Functions\expect( 'as_enqueue_async_action' )->once();
+
+		$this->assertTrue( $this->backfill->heal() );
+	}
+
+	public function test_heal_resets_the_count_once_the_chain_moved_on(): void {
+		// Earlier heals were at another position, so the chain made
+		// progress since: this is a fresh failure, not a repeat.
+		Functions\expect( 'get_option' )->once()->andReturn(
+			array( 'phase' => 'posts', 'last_id' => 2000, 'mode' => 'full', 'heal_position' => 'posts:1500', 'heals' => IndexableBackfill::MAX_HEALS )
+		);
+		Functions\expect( 'as_has_scheduled_action' )->once()->andReturn( false );
+		Functions\expect( 'update_option' )
+			->once()
+			->with(
+				IndexableBackfill::PROGRESS_OPTION,
+				array( 'phase' => 'posts', 'last_id' => 2000, 'mode' => 'full', 'heal_position' => 'posts:2000', 'heals' => 1 )
+			);
+		Functions\expect( 'as_enqueue_async_action' )->once();
+
+		$this->assertTrue( $this->backfill->heal() );
+	}
+
+	public function test_heal_gives_up_after_max_heals_at_one_position(): void {
+		// A batch that fails the same way every time must not loop forever.
+		Functions\expect( 'get_option' )->once()->andReturn(
+			array( 'phase' => 'posts', 'last_id' => 700, 'mode' => 'full', 'heal_position' => 'posts:700', 'heals' => IndexableBackfill::MAX_HEALS )
+		);
+		Functions\expect( 'as_has_scheduled_action' )->once()->andReturn( false );
+		Functions\expect( 'update_option' )->never();
+		Functions\expect( 'as_enqueue_async_action' )->never();
+
+		$this->assertFalse( $this->backfill->heal() );
+	}
+
+	public function test_init_hooks_heal_to_failures_and_the_sweep(): void {
+		$hook_manager = Mockery::mock( \TheAnother\Plugin\SEO\HookManager::class );
+		$hook_manager->shouldReceive( 'register_action' )->once()->with( IndexableBackfill::HOOK, array( $this->backfill, 'handle_batch_action' ) );
+
+		foreach ( array( 'action_scheduler_failed_action', 'action_scheduler_failed_execution', 'action_scheduler_unexpected_shutdown', 'taseo_sitemap_sweep' ) as $hook ) {
+			$hook_manager->shouldReceive( 'register_action' )->once()->with( $hook, array( $this->backfill, 'heal' ) );
+		}
+
+		$this->backfill->init( $hook_manager );
+	}
+
+	// ---------------------------------------------------------------------
+	// Resume vs restart (#28).
+	// ---------------------------------------------------------------------
+
+	public function test_dispatch_resume_continues_saved_progress_of_the_same_mode(): void {
+		Functions\expect( 'as_has_scheduled_action' )->once()->andReturn( false );
+		Functions\expect( 'get_option' )->once()->andReturn(
+			array( 'phase' => 'posts', 'last_id' => 19015, 'mode' => 'permalink', 'heal_position' => 'posts:19015', 'heals' => IndexableBackfill::MAX_HEALS )
+		);
+		// Position kept; the heal cap is cleared so the chain can heal again.
+		Functions\expect( 'update_option' )
+			->once()
+			->with( IndexableBackfill::PROGRESS_OPTION, array( 'phase' => 'posts', 'last_id' => 19015, 'mode' => 'permalink' ) );
+		Functions\expect( 'as_enqueue_async_action' )
+			->once()
+			->with( IndexableBackfill::HOOK, array( 'mode' => 'permalink' ), IndexableBackfill::GROUP );
+
+		$this->assertSame( IndexableBackfill::DISPATCH_RESUMED, $this->backfill->dispatch( 'permalink', true ) );
+	}
+
+	public function test_dispatch_resume_restarts_when_saved_progress_is_another_mode(): void {
+		// A saved full chain does not owe the permalink completion event, so
+		// a permalink request cannot pick it up half way.
+		Functions\expect( 'as_has_scheduled_action' )->once()->andReturn( false );
+		Functions\expect( 'get_option' )->once()->andReturn( array( 'phase' => 'posts', 'last_id' => 800, 'mode' => 'full' ) );
+		Functions\expect( 'update_option' )
+			->once()
+			->with( IndexableBackfill::PROGRESS_OPTION, array( 'phase' => 'posts', 'last_id' => 0, 'mode' => 'permalink' ) );
+		Functions\expect( 'as_enqueue_async_action' )->once();
+
+		$this->assertSame( IndexableBackfill::DISPATCH_STARTED, $this->backfill->dispatch( 'permalink', true ) );
+	}
+
+	public function test_dispatch_resume_starts_fresh_without_saved_progress(): void {
+		Functions\expect( 'as_has_scheduled_action' )->once()->andReturn( false );
+		Functions\expect( 'get_option' )->once()->andReturn( false );
+		Functions\expect( 'update_option' )
+			->once()
+			->with( IndexableBackfill::PROGRESS_OPTION, array( 'phase' => 'posts', 'last_id' => 0, 'mode' => 'full' ) );
+		Functions\expect( 'as_enqueue_async_action' )->once();
+
+		$this->assertSame( IndexableBackfill::DISPATCH_STARTED, $this->backfill->dispatch( 'full', true ) );
+	}
+
+	public function test_dispatch_without_resume_restarts_over_saved_progress(): void {
+		// Restart (the default, and `rescan --restart`) never reads the saved
+		// position: installs, the admin button and permalink-structure changes
+		// need every row redone.
+		Functions\expect( 'as_has_scheduled_action' )->once()->andReturn( false );
+		Functions\expect( 'get_option' )->never();
+		Functions\expect( 'update_option' )
+			->once()
+			->with( IndexableBackfill::PROGRESS_OPTION, array( 'phase' => 'posts', 'last_id' => 0, 'mode' => 'permalink' ) );
+		Functions\expect( 'as_enqueue_async_action' )->once();
+
+		$this->assertSame( IndexableBackfill::DISPATCH_STARTED, $this->backfill->dispatch( 'permalink' ) );
+	}
+
+	public function test_dispatch_reports_queued_when_a_chain_is_live(): void {
+		Functions\expect( 'as_has_scheduled_action' )->once()->andReturn( true );
+		Functions\expect( 'as_enqueue_async_action' )->never();
+
+		$this->assertSame( IndexableBackfill::DISPATCH_QUEUED, $this->backfill->dispatch( 'full', true ) );
+	}
+
+	// ---------------------------------------------------------------------
+	// Per-batch time budget (#28).
+	// ---------------------------------------------------------------------
+
+	public function test_posts_batch_stops_at_the_time_budget_and_saves_its_position(): void {
+		// Start at 0 s; the first two posts finish under budget, the third
+		// crosses it. The batch stops there, records post 103 as the last
+		// one done, and chains the rest.
+		$backfill = $this->backfill_with_clock( array( 0.0, 1.0, 2.0, (float) IndexableBackfill::TIME_BUDGET ) );
+
+		Functions\expect( 'get_option' )->once()->andReturn( array( 'phase' => 'posts', 'last_id' => 100, 'mode' => 'permalink' ) );
+
+		$ids = range( 101, 100 + IndexableBackfill::BATCH_SIZE );
+		$this->wpdb->shouldReceive( 'prepare' )->once()->andReturn( 'SQL' );
+		$this->wpdb->shouldReceive( 'get_col' )->once()->andReturn( array_map( 'strval', $ids ) );
+
+		$this->sync->shouldReceive( 'sync_post' )->times( 3 );
+
+		Functions\expect( 'update_option' )
+			->once()
+			->with( IndexableBackfill::PROGRESS_OPTION, array( 'phase' => 'posts', 'last_id' => 103, 'mode' => 'permalink' ) );
+		Functions\expect( 'as_enqueue_async_action' )
+			->once()
+			->with( IndexableBackfill::HOOK, array( 'mode' => 'permalink' ), IndexableBackfill::GROUP );
+
+		$backfill->process_batch( 'permalink' );
+	}
+
+	public function test_terms_batch_stops_at_the_time_budget_and_saves_its_position(): void {
+		$backfill = $this->backfill_with_clock( array( 0.0, (float) IndexableBackfill::TIME_BUDGET ) );
+
+		Functions\expect( 'get_option' )->once()->andReturn( array( 'phase' => 'terms', 'last_id' => 0, 'mode' => 'permalink' ) );
+
+		$this->wpdb->shouldReceive( 'prepare' )->once()->andReturn( 'SQL' );
+		$this->wpdb->shouldReceive( 'get_results' )->once()->andReturn(
+			array(
+				(object) array( 'term_id' => '7', 'taxonomy' => 'category' ),
+				(object) array( 'term_id' => '9', 'taxonomy' => 'category' ),
+			)
+		);
+
+		$this->sync->shouldReceive( 'sync_term' )->once()->with( 7, 'category' );
+
+		// Short slice, but not finished: no completion, no delete_option.
+		Functions\expect( 'delete_option' )->never();
+		Actions\expectDone( 'taseo_permalinks_rebuilt' )->never();
+		Functions\expect( 'update_option' )
+			->once()
+			->with( IndexableBackfill::PROGRESS_OPTION, array( 'phase' => 'terms', 'last_id' => 7, 'mode' => 'permalink' ) );
+		Functions\expect( 'as_enqueue_async_action' )->once();
+
+		$backfill->process_batch( 'permalink' );
 	}
 }
