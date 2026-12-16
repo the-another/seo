@@ -4,7 +4,7 @@ Tags: seo, open graph, schema, sitemap, breadcrumbs
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.3
-Stable tag: 1.6.0
+Stable tag: 1.6.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,7 +78,10 @@ Reinstalling after a delete works fine — activation recreates the tables and t
 
 == Changelog ==
 
-
+= 1.6.1 - 2026-12-16 =
+* Fix: A rescan no longer stops for good when the server running it is restarted or replaced partway through, for example during a deploy. The rescan now picks itself up again from where it stopped, within a few minutes. If the same step keeps failing, it gives up after 5 tries instead of retrying forever.
+* Fix: Each step of a rescan now stops after 2 minutes and hands the rest to the next step, so a slow step can no longer be mistaken for a crashed one.
+* Tweak: `wp taseo rescan` now continues an interrupted rescan of the same mode instead of starting over. Add `--restart` to start from the beginning. The "Rescan everything" button still always starts from the beginning.
 
 = 1.6.0 - 2026-12-16 =
 * Add: A GA4 cross-domain linker setting. List the domains that should share one Google Analytics session and the Google tag links visits across them. Developers can also change the list with the `taseo_ga4_linker_domains` filter. It is empty by default, so nothing changes until you set it.

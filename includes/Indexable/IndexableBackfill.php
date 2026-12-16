@@ -10,6 +10,7 @@ namespace TheAnother\Plugin\SEO\Indexable;
 
 use TheAnother\Plugin\SEO\HookManager;
 use TheAnother\Plugin\SEO\Settings\Settings;
+use TheAnother\Plugin\SEO\Sitemap\SitemapSweeper;
 
 /**
  * Class IndexableBackfill
@@ -18,6 +19,12 @@ use TheAnother\Plugin\SEO\Settings\Settings;
  * processes one bounded ID-range slice and enqueues the next; no single
  * request ever processes the whole catalog. Used for: initial backfill on
  * activation, admin "Rescan everything", and permalink-structure rebuilds.
+ *
+ * The chain survives a killed worker: the progress option is the source of
+ * truth, and heal() re-enqueues the next batch from it whenever the option
+ * exists but no batch action is pending or running (a deploy that replaces
+ * the worker mid-batch leaves the action in-progress until Action Scheduler
+ * marks it failed, and nothing else would re-queue it).
  */
 class IndexableBackfill {
 
@@ -50,15 +57,53 @@ class IndexableBackfill {
 	public const PROGRESS_OPTION = 'taseo_backfill_progress';
 
 	/**
+	 * Seconds one batch may spend syncing before it saves its position and
+	 * hands the rest to the next action. Well inside Action Scheduler's
+	 * 300-second failure window, so a slow batch is never marked failed.
+	 *
+	 * @var int
+	 */
+	public const TIME_BUDGET = 120;
+
+	/**
+	 * Re-enqueues heal() makes at one unchanged position before it gives up.
+	 * A batch that fails the same way every time (an exception on one row)
+	 * would otherwise be retried forever; `wp taseo rescan` resumes it by hand
+	 * once the cause is fixed.
+	 *
+	 * @var int
+	 */
+	public const MAX_HEALS = 5;
+
+	/**
+	 * Results of dispatch().
+	 *
+	 * @var string
+	 */
+	public const DISPATCH_QUEUED  = 'queued';
+	public const DISPATCH_STARTED = 'started';
+	public const DISPATCH_RESUMED = 'resumed';
+
+	/**
+	 * Monotonic-enough clock in seconds (injectable for tests).
+	 *
+	 * @var \Closure(): float
+	 */
+	private readonly \Closure $clock;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param IndexableSync $sync     Sync (provides the per-object recompute unit).
 	 * @param Settings      $settings Settings.
+	 * @param \Closure|null $clock    Clock returning seconds as a float; defaults to microtime(true).
 	 */
 	public function __construct(
 		private readonly IndexableSync $sync,
-		private readonly Settings $settings
+		private readonly Settings $settings,
+		?\Closure $clock = null
 	) {
+		$this->clock = $clock ?? static fn(): float => microtime( true );
 	}
 
 	/**
@@ -69,6 +114,61 @@ class IndexableBackfill {
 	 */
 	public function init( HookManager $hook_manager ): void {
 		$hook_manager->register_action( self::HOOK, array( $this, 'handle_batch_action' ) );
+
+		// Self-heal. Action Scheduler fires these when it gives up on an
+		// action: a timeout (the worker was killed mid-batch), an exception,
+		// or a fatal. heal() only acts when a chain is in flight and nothing
+		// is queued, so firing on other plugins' failures costs one autoloaded
+		// get_option(). The 5-minute sitemap sweep is the backstop for a
+		// failure whose hook never ran (the process died before it could).
+		$hook_manager->register_action( 'action_scheduler_failed_action', array( $this, 'heal' ) );
+		$hook_manager->register_action( 'action_scheduler_failed_execution', array( $this, 'heal' ) );
+		$hook_manager->register_action( 'action_scheduler_unexpected_shutdown', array( $this, 'heal' ) );
+		$hook_manager->register_action( SitemapSweeper::HOOK, array( $this, 'heal' ) );
+	}
+
+	/**
+	 * Re-enqueue a chain that lost its next action.
+	 *
+	 * When the progress option exists, a chain is in flight; when no batch
+	 * action is pending or running as well, the chain is dead (its action was
+	 * killed or failed before it could enqueue the next one). Re-enqueue from
+	 * the saved position, at most MAX_HEALS times per position.
+	 *
+	 * Hooked to Action Scheduler failure hooks, which pass arguments this
+	 * method does not need.
+	 *
+	 * @return bool Whether a batch was re-enqueued.
+	 */
+	public function heal(): bool {
+		$progress = get_option( self::PROGRESS_OPTION, false );
+
+		if ( ! is_array( $progress ) ) {
+			return false;
+		}
+
+		if ( ! function_exists( 'as_has_scheduled_action' ) || ! function_exists( 'as_enqueue_async_action' ) ) {
+			return false;
+		}
+
+		if ( as_has_scheduled_action( self::HOOK, null, self::GROUP ) ) {
+			return false;
+		}
+
+		$position = ( $progress['phase'] ?? 'posts' ) . ':' . (int) ( $progress['last_id'] ?? 0 );
+		$heals    = ( $progress['heal_position'] ?? '' ) === $position ? (int) ( $progress['heals'] ?? 0 ) : 0;
+
+		if ( $heals >= self::MAX_HEALS ) {
+			return false;
+		}
+
+		$progress['heal_position'] = $position;
+		$progress['heals']         = $heals + 1;
+		update_option( self::PROGRESS_OPTION, $progress );
+
+		as_enqueue_async_action( self::HOOK, array( 'mode' => (string) ( $progress['mode'] ?? 'full' ) ), self::GROUP );
+
+		return true;
 	}
 
 	/**
@@ -89,14 +189,32 @@ class IndexableBackfill {
 	}
 
 	/**
-	 * Start (or restart) a chain. No-op if one is already queued.
+	 * Start, restart or resume a chain. No-op if one is already queued.
 	 *
-	 * @param string $mode 'full' or 'permalink'.
-	 * @return void
+	 * With $resume, a saved position for the same mode is kept and the chain
+	 * continues from it; a different mode, or no saved position, starts from
+	 * the beginning. Without $resume (installs, the admin button, permalink
+	 * structure changes, whose earlier rows are stale) it always restarts.
+	 *
+	 * @param string $mode   'full' or 'permalink'.
+	 * @param bool   $resume Continue a saved chain of the same mode.
+	 * @return string One of the DISPATCH_* constants.
 	 */
-	public function dispatch( string $mode = 'full' ): void {
+	public function dispatch( string $mode = 'full', bool $resume = false ): string {
 		if ( as_has_scheduled_action( self::HOOK, null, self::GROUP ) ) {
-			return;
+			return self::DISPATCH_QUEUED;
+		}
+
+		$progress = $resume ? get_option( self::PROGRESS_OPTION, false ) : false;
+
+		if ( is_array( $progress ) && ( $progress['mode'] ?? null ) === $mode ) {
+			// A manual resume clears the heal cap, so a chain that heal()
+			// gave up on can be pushed on once the cause is fixed.
+			unset( $progress['heal_position'], $progress['heals'] );
+			update_option( self::PROGRESS_OPTION, $progress );
+			as_enqueue_async_action( self::HOOK, array( 'mode' => $mode ), self::GROUP );
+
+			return self::DISPATCH_RESUMED;
 		}
 
 		update_option(
@@ -109,6 +227,8 @@ class IndexableBackfill {
 		);
 
 		as_enqueue_async_action( self::HOOK, array( 'mode' => $mode ), self::GROUP );
+
+		return self::DISPATCH_STARTED;
 	}
 
 	/**
@@ -124,11 +244,23 @@ class IndexableBackfill {
 			return;
 		}
 
+		$started = ( $this->clock )();
+
 		if ( 'posts' === $progress['phase'] ) {
 			$ids = $this->next_post_ids( (int) $progress['last_id'] );
 
 			foreach ( $ids as $post_id ) {
 				$this->sync->sync_post( (int) $post_id );
+
+				if ( $this->over_budget( $started ) ) {
+					// Out of time: save the position reached and let the next
+					// action pick up the rest of this slice.
+					$progress['last_id'] = (int) $post_id;
+					update_option( self::PROGRESS_OPTION, $progress );
+					as_enqueue_async_action( self::HOOK, array( 'mode' => $mode ), self::GROUP );
+
+					return;
+				}
 			}
 
 			if ( count( $ids ) < self::BATCH_SIZE ) {
@@ -149,6 +281,14 @@ class IndexableBackfill {
 
 		foreach ( $rows as $row ) {
 			$this->sync->sync_term( (int) $row->term_id, (string) $row->taxonomy );
+
+			if ( $this->over_budget( $started ) ) {
+				$progress['last_id'] = (int) $row->term_id;
+				update_option( self::PROGRESS_OPTION, $progress );
+				as_enqueue_async_action( self::HOOK, array( 'mode' => $mode ), self::GROUP );
+
+				return;
+			}
 		}
 
 		if ( count( $rows ) < self::BATCH_SIZE ) {
@@ -171,6 +311,16 @@ class IndexableBackfill {
 		$progress['last_id'] = (int) $last_row->term_id;
 		update_option( self::PROGRESS_OPTION, $progress );
 		as_enqueue_async_action( self::HOOK, array( 'mode' => $mode ), self::GROUP );
+	}
+
+	/**
+	 * Whether this batch has used up its TIME_BUDGET.
+	 *
+	 * @param float $started Clock reading when the batch started.
+	 * @return bool
+	 */
+	private function over_budget( float $started ): bool {
+		return ( ( $this->clock )() - $started ) >= self::TIME_BUDGET;
 	}
 
 	/**
