@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "db8f8306adba6816173489c9912d4eb5",
+    "content-hash": "b145af22873d9164ae006f51bf6063a2",
     "packages": [
         {
             "name": "woocommerce/action-scheduler",
