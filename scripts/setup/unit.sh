@@ -18,6 +18,11 @@ set -e
 # which has not been released. Revisit when wp-cli 2.13 ships.
 DIST_ARCHIVE_COMMAND_VERSION="${DIST_ARCHIVE_COMMAND_VERSION:-v3.1.0}"
 
+# wp-cli 2.12.0, pinned: the unversioned "latest" phar is now 3.x, which
+# dist-archive-command v3.1.0 rejects (it requires wp-cli ^2), so an
+# unpinned download breaks every CI run. Bump together with the line above.
+WP_CLI_VERSION="${WP_CLI_VERSION:-2.12.0}"
+
 export DEBIAN_FRONTEND=noninteractive
 
 # Root (Docker build) runs commands directly; non-root (GH runner) gets sudo.
@@ -78,7 +83,7 @@ if [ "$NODE_MAJOR" -lt 24 ]; then
 fi
 
 if ! command -v wp >/dev/null 2>&1; then
-	curl -sSL https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o /tmp/wp-cli.phar
+	curl -fsSL "https://github.com/wp-cli/wp-cli/releases/download/v${WP_CLI_VERSION}/wp-cli-${WP_CLI_VERSION}.phar" -o /tmp/wp-cli.phar
 	as_root install -m 0755 /tmp/wp-cli.phar /usr/local/bin/wp
 	rm -f /tmp/wp-cli.phar
 fi

@@ -1159,6 +1159,15 @@ class SettingsPage {
 			);
 		}
 
+		if ( '' === $lookup ) {
+			printf(
+				'<tr><th scope="row">%1$s</th><td><textarea name="taseo_settings[analytics_ga4_linker_domains]" rows="4" class="large-text code" placeholder="www.example.com">%2$s</textarea><br /><span class="description">%3$s</span></td></tr>',
+				esc_html__( 'GA4 cross-domain linker domains', 'the-another-seo' ),
+				esc_textarea( implode( "\n", $this->settings->get_ga4_linker_domains() ) ),
+				esc_html__( 'One hostname per line. Visitors moving between these domains keep one GA4 session. Leave empty to disable.', 'the-another-seo' )
+			);
+		}
+
 		echo '</table>';
 
 		if ( '' !== $this->settings->get_ga4_id( $lookup ) && '' !== $this->settings->get_gtm_id( $lookup ) ) {
@@ -1743,6 +1752,10 @@ class SettingsPage {
 			}
 
 			$clean['same_as_urls'] = $urls;
+		}
+
+		if ( isset( $raw['analytics_ga4_linker_domains'] ) ) {
+			$clean['analytics_ga4_linker_domains'] = Settings::sanitize_hostnames( $raw['analytics_ga4_linker_domains'] );
 		}
 
 		if ( isset( $raw['schema_types'] ) && is_array( $raw['schema_types'] ) ) {

@@ -8,6 +8,8 @@
 
 namespace TheAnother\Plugin\SEO\Analytics\Transport;
 
+use TheAnother\Plugin\SEO\Settings\Settings;
+
 /**
  * Class GtagTransport
  *
@@ -26,6 +28,25 @@ namespace TheAnother\Plugin\SEO\Analytics\Transport;
 class GtagTransport implements TagTransport {
 
 	use FlattensTags;
+
+	/**
+	 * Plugin settings, for the GA4 linker domains. Optional so the transport
+	 * works unconfigured.
+	 *
+	 * @var Settings|null
+	 */
+	private ?Settings $settings;
+
+	/**
+	 * Constructor.
+	 *
+	 * @since 1.5.0
+	 *
+	 * @param Settings|null $settings Plugin settings.
+	 */
+	public function __construct( ?Settings $settings = null ) {
+		$this->settings = $settings;
+	}
 
 	/**
 	 * Enqueue gtag.js and its configuration.
@@ -63,12 +84,37 @@ class GtagTransport implements TagTransport {
 		$config = apply_filters( 'taseo_analytics_gtag_config', array() );
 		$config = is_array( $config ) ? $config : array();
 
+		/**
+		 * Filters the GA4 cross-domain linker hostnames.
+		 *
+		 * Receives the hostnames saved in settings. Applies to GA4 (G-) IDs
+		 * only, never Google Ads. An empty list changes no output.
+		 *
+		 * @since 1.5.0
+		 *
+		 * @param array<int, string> $domains Bare hostnames.
+		 */
+		$linker_domains = apply_filters(
+			'taseo_ga4_linker_domains',
+			null === $this->settings ? array() : $this->settings->get_ga4_linker_domains()
+		);
+		$linker_domains = Settings::sanitize_hostnames( $linker_domains );
+
 		$inline = "window.dataLayer = window.dataLayer || [];\n"
 			. "function gtag(){dataLayer.push(arguments);}\n"
 			. "gtag('js', new Date());\n";
 
 		foreach ( $ids as $id ) {
-			$params  = isset( $config[ $id ] ) && is_array( $config[ $id ] ) ? $config[ $id ] : array();
+			$params = isset( $config[ $id ] ) && is_array( $config[ $id ] ) ? $config[ $id ] : array();
+
+			if ( array() !== $linker_domains && str_starts_with( $id, 'G-' ) ) {
+				$linker           = isset( $params['linker'] ) && is_array( $params['linker'] ) ? $params['linker'] : array();
+				$existing_domains = isset( $linker['domains'] ) && is_array( $linker['domains'] ) ? $linker['domains'] : array();
+
+				$linker['domains'] = array_values( array_unique( array_merge( $existing_domains, $linker_domains ) ) );
+				$params['linker']  = $linker;
+			}
+
 			$encoded = array() === $params ? false : wp_json_encode( $params );
 
 			// wp_json_encode() returns false for a non-UTF-8 string, INF/NAN,

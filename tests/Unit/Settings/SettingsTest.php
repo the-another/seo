@@ -552,4 +552,21 @@ class SettingsTest extends TestCase {
 		$this->assertSame( $expected, $settings->get_domain_record( 'WWW.BrandTwo.com' ) );
 		$this->assertSame( $expected, $settings->get_domain_record( 'https://www.brandtwo.com:8443/shop' ) );
 	}
+
+	public function test_sanitize_hostnames_reduces_input_to_bare_unique_hosts(): void {
+		$this->assertSame(
+			array( 'www.example.com', 'dash.example.org' ),
+			Settings::sanitize_hostnames( "https://WWW.Example.com/path?x=1\n\nnot a host\nuser@dash.example.org:8080\nwww.example.com\nlocalhost\n<script>.com" )
+		);
+		$this->assertSame( array( 'a.example.com' ), Settings::sanitize_hostnames( array( ' .a.example.com ', 5, array() ) ) );
+		$this->assertSame( array(), Settings::sanitize_hostnames( null ) );
+	}
+
+	public function test_ga4_linker_domains_default_to_empty_and_read_stored_list(): void {
+		Functions\when( 'get_option' )->justReturn( array() );
+		$this->assertSame( array(), ( new Settings() )->get_ga4_linker_domains() );
+
+		Functions\when( 'get_option' )->justReturn( array( 'analytics_ga4_linker_domains' => array( 'www.example.com', 'bad host' ) ) );
+		$this->assertSame( array( 'www.example.com' ), ( new Settings() )->get_ga4_linker_domains() );
+	}
 }

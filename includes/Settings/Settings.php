@@ -678,4 +678,58 @@ class Settings {
 	public function get_meta_pixel_id( string $host = '' ): string {
 		return $this->get_tracking_id( 'meta_pixel_id', $host );
 	}
+
+	/**
+	 * Reduce raw input to a clean list of bare hostnames.
+	 *
+	 * Accepts a newline/comma separated string or an array; strips scheme,
+	 * credentials, port, path and a leading dot; lower-cases; drops anything
+	 * that is not a dotted hostname; de-duplicates.
+	 *
+	 * @since 1.5.0
+	 *
+	 * @param mixed $raw String or array of hosts.
+	 * @return array<int, string> Hostnames.
+	 */
+	public static function sanitize_hostnames( $raw ): array {
+		if ( is_string( $raw ) ) {
+			$raw = preg_split( '/[\r\n,]+/', $raw );
+		}
+
+		if ( ! is_array( $raw ) ) {
+			return array();
+		}
+
+		$hosts = array();
+
+		foreach ( $raw as $entry ) {
+			if ( ! is_scalar( $entry ) ) {
+				continue;
+			}
+
+			$host = strtolower( trim( (string) $entry ) );
+			$host = (string) preg_replace( '#^[a-z][a-z0-9+.-]*://#', '', $host );
+			$host = (string) preg_replace( '#[/?\#].*$#', '', $host );
+			$host = (string) preg_replace( '/^.*@/', '', $host );
+			$host = (string) preg_replace( '/:\d*$/', '', $host );
+			$host = ltrim( $host, '.' );
+
+			if ( 1 === preg_match( '/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/', $host ) ) {
+				$hosts[] = $host;
+			}
+		}
+
+		return array_values( array_unique( $hosts ) );
+	}
+
+	/**
+	 * GA4 cross-domain linker hostnames stored in settings.
+	 *
+	 * @since 1.5.0
+	 *
+	 * @return array<int, string> Hostnames, empty by default.
+	 */
+	public function get_ga4_linker_domains(): array {
+		return self::sanitize_hostnames( $this->get( 'analytics_ga4_linker_domains', array() ) );
+	}
 }
