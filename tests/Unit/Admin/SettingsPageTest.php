@@ -1009,6 +1009,7 @@ class SettingsPageTest extends TestCase {
 		// alphanumeric strings and URLs these tests use, so no stub is
 		// needed here.
 		Functions\when( 'esc_attr' )->returnArg();
+		Functions\when( 'esc_textarea' )->returnArg();
 		Functions\when( 'esc_url' )->returnArg();
 		Functions\when( 'admin_url' )->alias( static fn( string $path = '' ): string => 'https://example.com/wp-admin/' . $path );
 		Functions\when( 'home_url' )->alias( static fn( string $path = '' ): string => 'https://example.com' . $path );
@@ -1127,6 +1128,7 @@ class SettingsPageTest extends TestCase {
 		// ACTIVE domain. Bound separately so the two call sites stay
 		// distinguishable — a bare stub matches either, which would let the
 		// renderer swap them without failing a single test.
+		$this->settings->shouldReceive( 'get_ga4_linker_domains' )->andReturn( array( 'www.a.com', 'www.b.com' ) );
 		$this->settings->shouldReceive( 'get_tracking_id' )->with( 'analytics_ga4_id' )->andReturn( $ga4 );
 		$this->settings->shouldReceive( 'get_tracking_id' )->with( 'analytics_gtm_id' )->andReturn( $gtm );
 		$this->settings->shouldReceive( 'get_tracking_id' )->with( 'meta_pixel_id' )->andReturn( $pixel );
@@ -2476,5 +2478,22 @@ class SettingsPageTest extends TestCase {
 		// taseo-x"' would slip through. Match a taseo-prefixed class token
 		// anywhere inside any class attribute instead.
 		$this->assertDoesNotMatchRegularExpression( '/class="[^"]*\btaseo[^"]*"/', $html );
+	}
+
+	public function test_sanitize_settings_cleans_ga4_linker_domains(): void {
+		$clean = $this->page->sanitize_settings(
+			array( 'analytics_ga4_linker_domains' => "https://www.a.com/x\nbad host\nB.example.org" )
+		);
+
+		$this->assertSame( array( 'www.a.com', 'b.example.org' ), $clean['analytics_ga4_linker_domains'] );
+	}
+
+	public function test_tracking_section_renders_linker_domains_textarea_on_default_domain(): void {
+		$this->stub_webmaster_settings();
+
+		$html = $this->render_webmaster_html();
+
+		$this->assertStringContainsString( 'name="taseo_settings[analytics_ga4_linker_domains]"', $html );
+		$this->assertStringContainsString( "www.a.com\nwww.b.com", $html );
 	}
 }
