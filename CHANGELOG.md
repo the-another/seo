@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-16
+
 ### Fixed
 
 - A rescan/backfill chain now survives a killed worker. When the progress option says a chain is in flight but no batch action is pending or running (the worker was replaced mid-batch and Action Scheduler marked the action failed), the chain is re-enqueued from its saved position, on Action Scheduler's failure hooks and on the 5-minute sitemap sweep. At most 5 re-enqueues per unchanged position, so a batch that fails the same way every time stops. ([#28](https://github.com/the-another/seo/issues/28))
@@ -169,7 +171,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Breadcrumbs block.
 - Chunked static XML sitemaps.
 
-[Unreleased]: https://github.com/the-another/seo/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/the-another/seo/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/the-another/seo/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/the-another/seo/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/the-another/seo/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/the-another/seo/compare/v1.3.0...v1.4.0
