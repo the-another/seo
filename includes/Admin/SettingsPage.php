@@ -487,7 +487,7 @@ class SettingsPage {
 				continue;
 			}
 
-			$subtypes = $this->post_subtypes->for_post_type( $type->name );
+			$subtypes = $this->without_aliases( $this->post_subtypes->for_post_type( $type->name ), 'post' );
 
 			// The checkbox stays post-type level — it is the coarse gate the
 			// backfill query and the sync early-return both read. Schema type
@@ -546,9 +546,30 @@ class SettingsPage {
 	 * @return array<string, string> Key => label.
 	 */
 	private function toggleable_subtypes(): array {
-		return $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() )
+		return $this->without_aliases( $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() ), 'post' )
 			+ $this->taxonomy_labels()
 			+ $this->sitemap_families->all();
+	}
+
+	/**
+	 * Drop subtypes whose settings come from another subtype.
+	 *
+	 * A subtype mapped through `taseo_settings_subtype` reads its parent's
+	 * templates, schema type and sitemap settings, so a row of its own would
+	 * accept values that never take effect.
+	 *
+	 * @since 1.10.0
+	 *
+	 * @param array<string, string> $subtypes    Key => label.
+	 * @param string                $object_type Object type.
+	 * @return array<string, string> Subtypes with settings of their own.
+	 */
+	private function without_aliases( array $subtypes, string $object_type ): array {
+		return array_filter(
+			$subtypes,
+			fn( $key ): bool => $this->settings->settings_subtype( $object_type, (string) $key ) === (string) $key,
+			ARRAY_FILTER_USE_KEY
+		);
 	}
 
 	/**
@@ -619,7 +640,7 @@ class SettingsPage {
 		// subtypes has a row each, and one that isn't has exactly one row
 		// keyed by its own name — which is the pre-subtype behaviour, so
 		// stored templates keep matching their rows without a migration.
-		foreach ( $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() ) as $type => $label ) {
+		foreach ( $this->without_aliases( $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() ), 'post' ) as $type => $label ) {
 			$row_key = 'post:' . $type;
 
 			printf(
@@ -1035,7 +1056,7 @@ class SettingsPage {
 		$global_ttl    = $this->settings->get_sitemap_cache_ttl();
 
 		$groups = array(
-			__( 'Post types', 'the-another-seo' ) => $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() ),
+			__( 'Post types', 'the-another-seo' ) => $this->without_aliases( $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() ), 'post' ),
 			__( 'Taxonomies', 'the-another-seo' ) => $this->taxonomy_labels(),
 			__( 'External URL families', 'the-another-seo' ) => $this->sitemap_families->all(),
 		);

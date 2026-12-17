@@ -94,6 +94,30 @@ class SchemaGraphTest extends TestCase {
 		$this->fail( 'No identity node in the graph.' );
 	}
 
+	/**
+	 * The page's url follows the canonical (another domain's copy allowed),
+	 * while every @id stays on the page's own permalink.
+	 */
+	public function test_webpage_url_is_the_canonical_and_ids_stay_on_the_permalink(): void {
+		$this->context->shouldReceive( 'resolve' )->andReturn( $this->page_context() );
+		Functions\when( 'apply_filters' )->alias(
+			static fn( string $hook, $value ) => 'taseo_canonical_url' === $hook ? 'https://home.example/about/' : $value
+		);
+
+		$webpage = null;
+
+		foreach ( $this->graph->build() as $node ) {
+			if ( 'WebPage' === $node['@type'] ) {
+				$webpage = $node;
+			}
+		}
+
+		$this->assertNotNull( $webpage );
+		$this->assertSame( 'https://home.example/about/', $webpage['url'] );
+		$this->assertSame( 'https://example.com/about/#webpage', $webpage['@id'] );
+		$this->assertSame( 'https://example.com/about/#breadcrumb', $webpage['breadcrumb']['@id'] );
+	}
+
 	public function test_graph_contains_website_identity_webpage_breadcrumb_nodes(): void {
 		$this->context->shouldReceive( 'resolve' )->andReturn( $this->page_context() );
 

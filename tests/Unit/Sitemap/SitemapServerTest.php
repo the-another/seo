@@ -61,9 +61,89 @@ class SitemapServerTest extends TestCase {
 	}
 
 	protected function tearDown(): void {
-		unset( $_SERVER['HTTP_IF_MODIFIED_SINCE'], $_GET['taseo_source'] );
+		unset( $_SERVER['HTTP_IF_MODIFIED_SINCE'], $_GET['taseo_source'], $_SERVER['HTTP_HOST'] );
 		Monkey\tearDown();
 		parent::tearDown();
+	}
+
+	/**
+	 * Home rule for the per-host tests: `farm` subtypes live on farm.test,
+	 * everything else on example.com.
+	 */
+	private function route_subtypes_by_host(): void {
+		Monkey\Filters\expectApplied( 'taseo_sitemap_include_subtype' )
+			->andReturnUsing(
+				static fn( bool $include, string $subtype, string $host ): bool => str_ends_with( $subtype, '__farm' )
+					? 'farm.test' === $host
+					: 'example.com' === $host
+			);
+	}
+
+	/**
+	 * @return array<int, array<string, string|null>>
+	 */
+	private function farm_and_main_chunks(): array {
+		return array(
+			array( 'object_subtype' => 'product', 'chunk_number' => '1', 'link_count' => '10', 'last_modified' => null, 'generated_at' => '2026-12-17 09:00:00' ),
+			array( 'object_subtype' => 'product__farm', 'chunk_number' => '1', 'link_count' => '10', 'last_modified' => null, 'generated_at' => '2026-12-17 09:00:00' ),
+		);
+	}
+
+	public function test_each_host_lists_only_the_subtypes_it_is_home_to(): void {
+		$this->storage->shouldReceive( 'get_file_name' )->andReturnUsing(
+			fn( array $chunk ): string => $chunk['object_subtype'] . '-sitemap-' . $chunk['chunk_number'] . '.xml'
+		);
+		$this->files->shouldReceive( 'get_all_chunks' )->andReturn( $this->farm_and_main_chunks() );
+		$this->route_subtypes_by_host();
+
+		$_SERVER['HTTP_HOST'] = 'www.farm.test:443';
+		$farm                 = $this->server->render_root_index();
+
+		$_SERVER['HTTP_HOST'] = 'example.com';
+		$main                 = $this->server->render_root_index();
+
+		$this->assertStringContainsString( 'product__farm-sitemap-1.xml', $farm );
+		$this->assertStringNotContainsString( 'product-sitemap-1.xml', $farm );
+		$this->assertStringContainsString( 'product-sitemap-1.xml', $main );
+		$this->assertStringNotContainsString( 'product__farm-sitemap-1.xml', $main );
+	}
+
+	public function test_no_host_lists_every_subtype_without_asking(): void {
+		$this->storage->shouldReceive( 'get_file_name' )->andReturnUsing(
+			fn( array $chunk ): string => $chunk['object_subtype'] . '-sitemap-' . $chunk['chunk_number'] . '.xml'
+		);
+		$this->files->shouldReceive( 'get_all_chunks' )->andReturn( $this->farm_and_main_chunks() );
+		Monkey\Filters\expectApplied( 'taseo_sitemap_include_subtype' )->never();
+
+		$xml = $this->server->render_root_index();
+
+		$this->assertStringContainsString( 'product-sitemap-1.xml', $xml );
+		$this->assertStringContainsString( 'product__farm-sitemap-1.xml', $xml );
+	}
+
+	public function test_another_homes_chunk_is_404_before_any_storage_read(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		Functions\when( 'get_query_var' )->alias(
+			fn( string $var ): string => match ( $var ) {
+				'taseo_sitemap'         => 'chunk',
+				'taseo_sitemap_subtype' => 'product__farm',
+				'taseo_sitemap_chunk'   => '1',
+				default                 => '',
+			}
+		);
+		Functions\when( 'sanitize_key' )->alias( fn( string $v ): string => strtolower( $v ) );
+		Functions\expect( 'status_header' )->once()->with( 404 );
+		$this->files->shouldNotReceive( 'get_by_subtype_and_number' );
+		$this->storage->shouldNotReceive( 'read' );
+		$this->storage->shouldNotReceive( 'stream' );
+		$this->route_subtypes_by_host();
+		$_SERVER['HTTP_HOST'] = 'example.com';
+
+		ob_start();
+		$this->server->maybe_serve( false );
+		$output = ob_get_clean();
+
+		$this->assertSame( '', $output );
 	}
 
 	public function test_root_index_lists_only_populated_chunks_at_root_level_urls(): void {

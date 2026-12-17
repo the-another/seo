@@ -47,6 +47,11 @@ class SettingsPageTest extends TestCase {
 		$this->settings = Mockery::mock( Settings::class );
 		$this->backfill = Mockery::mock( IndexableBackfill::class );
 
+		// No subtype is an alias unless a test says so.
+		$this->settings->shouldReceive( 'settings_subtype' )
+			->andReturnUsing( static fn( string $object_type, string $subtype ): string => $subtype )
+			->byDefault();
+
 		Functions\when( 'sanitize_key' )->alias( fn( $v ) => strtolower( (string) $v ) );
 		Functions\when( 'sanitize_text_field' )->returnArg();
 		// SettingsPage::sanitize_template() calls these instead of
@@ -2500,6 +2505,34 @@ class SettingsPageTest extends TestCase {
 		$this->assertStringContainsString( 'name="taseo_settings[title_templates][post:post]"', $html );
 		$this->assertStringContainsString( 'name="taseo_settings[description_templates][post:post]"', $html );
 		$this->assertStringContainsString( 'data-taseo-template-input', $html );
+	}
+
+	/**
+	 * A subtype that reads its parent's settings gets no row of its own: what
+	 * an admin typed there would never take effect.
+	 */
+	public function test_an_aliased_subtype_has_no_template_row(): void {
+		$_GET['tab'] = 'templates';
+		Functions\when( 'get_post_type_object' )->alias(
+			static fn( string $type ): object => (object) array( 'labels' => (object) array( 'name' => 'Posts' ) )
+		);
+		Functions\when( 'get_post_types' )->justReturn( array( 'post' => 'post' ) );
+		Functions\when( 'get_taxonomies' )->justReturn( array() );
+		Monkey\Filters\expectApplied( 'taseo_post_subtypes' )->andReturn(
+			array(
+				'post' => array(
+					'news'       => 'News',
+					'news__farm' => 'News (farm)',
+				),
+			)
+		);
+		$this->settings->shouldReceive( 'settings_subtype' )
+			->andReturnUsing( static fn( string $object_type, string $subtype ): string => 'news__farm' === $subtype ? 'news' : $subtype );
+
+		$html = $this->render_page( array( 'post' ) );
+
+		$this->assertStringContainsString( 'name="taseo_settings[title_templates][post:news]"', $html );
+		$this->assertStringNotContainsString( 'news__farm', $html );
 	}
 
 	public function test_variable_pills_carry_both_the_token_and_its_human_label(): void {

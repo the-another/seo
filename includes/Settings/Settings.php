@@ -158,6 +158,36 @@ class Settings {
 	}
 
 	/**
+	 * The subtype whose settings a subtype uses.
+	 *
+	 * A provider that splits a subtype only to route its rows (one subtype per
+	 * canonical home, so each home's sitemap can list its own) maps the split
+	 * subtypes back to the one the admin configures, through
+	 * `taseo_settings_subtype`. Templates, schema type and the sitemap cache
+	 * TTL then come from that subtype; indexable rows and sitemap chunks keep
+	 * the real one. One hop only: the answer is not filtered again.
+	 *
+	 * @since 1.10.0
+	 *
+	 * @param string $object_type    Object type ('post', 'term', 'custom_page', 'system_page'; '' when unknown).
+	 * @param string $object_subtype Object subtype.
+	 * @return string Subtype to read settings for.
+	 */
+	public function settings_subtype( string $object_type, string $object_subtype ): string {
+		/**
+		 * Filters the subtype whose settings an object subtype uses.
+		 *
+		 * @since 1.10.0
+		 *
+		 * @param string $object_subtype Object subtype.
+		 * @param string $object_type    Object type, '' when unknown (sitemap chunks).
+		 */
+		$mapped = apply_filters( 'taseo_settings_subtype', $object_subtype, $object_type );
+
+		return is_string( $mapped ) && '' !== $mapped ? $mapped : $object_subtype;
+	}
+
+	/**
 	 * Title template for a subtype.
 	 *
 	 * @param string $object_type    Object type.
@@ -166,7 +196,7 @@ class Settings {
 	 */
 	public function get_title_template( string $object_type, string $object_subtype ): string {
 		$templates = $this->get( 'title_templates', array() );
-		$key       = $object_type . ':' . $object_subtype;
+		$key       = $object_type . ':' . $this->settings_subtype( $object_type, $object_subtype );
 
 		return is_array( $templates ) && ! empty( $templates[ $key ] )
 			? (string) $templates[ $key ]
@@ -182,7 +212,7 @@ class Settings {
 	 */
 	public function get_description_template( string $object_type, string $object_subtype ): string {
 		$templates = $this->get( 'description_templates', array() );
-		$key       = $object_type . ':' . $object_subtype;
+		$key       = $object_type . ':' . $this->settings_subtype( $object_type, $object_subtype );
 
 		if ( is_array( $templates ) && ! empty( $templates[ $key ] ) ) {
 			return (string) $templates[ $key ];
@@ -272,7 +302,8 @@ class Settings {
 	 * @return string Schema type.
 	 */
 	public function get_schema_type( string $object_subtype, string $inherits_from = '' ): string {
-		$stored = $this->get( 'schema_types', array() );
+		$object_subtype = $this->settings_subtype( 'post', $object_subtype );
+		$stored         = $this->get( 'schema_types', array() );
 
 		if ( is_array( $stored ) && ! empty( $stored[ $object_subtype ] ) ) {
 			return (string) $stored[ $object_subtype ];
@@ -482,7 +513,7 @@ class Settings {
 	public function get_sitemap_cache_ttl_for( string $subtype ): int {
 		$overrides = $this->get_sitemap_cache_ttl_overrides();
 
-		return $overrides[ $subtype ] ?? $this->get_sitemap_cache_ttl();
+		return $overrides[ $this->settings_subtype( '', $subtype ) ] ?? $this->get_sitemap_cache_ttl();
 	}
 
 	/**
@@ -522,7 +553,7 @@ class Settings {
 	 * @return bool Included.
 	 */
 	public function is_sitemap_family_enabled( string $family ): bool {
-		return ! in_array( $family, $this->get_disabled_sitemap_families(), true );
+		return ! in_array( $this->settings_subtype( '', $family ), $this->get_disabled_sitemap_families(), true );
 	}
 
 	/**

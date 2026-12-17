@@ -150,4 +150,119 @@ class MetaOutputTest extends TestCase {
 
 		$this->assertStringContainsString( 'content="Hand-written description."', ob_get_clean() );
 	}
+
+	/**
+	 * Print the head tags for a context and return the output.
+	 */
+	private function head_for( array $ctx ): string {
+		$this->context->shouldReceive( 'resolve' )->andReturn( $ctx );
+		Functions\when( 'esc_attr' )->returnArg();
+		Functions\when( 'esc_url' )->returnArg();
+
+		ob_start();
+		$this->output->print_head_tags();
+
+		return (string) ob_get_clean();
+	}
+
+	public function test_canonical_filter_can_point_at_another_domain(): void {
+		$received = array();
+		Functions\when( 'apply_filters' )->alias(
+			static function ( string $hook, $value, ...$args ) use ( &$received ) {
+				if ( 'taseo_canonical_url' === $hook ) {
+					$received = array( $value, $args[0]['object_id'] ?? null );
+
+					return 'https://home.example/product/vintage-watch/';
+				}
+
+				return $value;
+			}
+		);
+
+		$head = $this->head_for( $this->product_context( null ) );
+
+		$this->assertStringContainsString( '<link rel="canonical" href="https://home.example/product/vintage-watch/" />', $head );
+		$this->assertSame( array( 'https://example.com/product/vintage-watch/', 88123 ), $received );
+	}
+
+	public function test_canonical_filter_receives_the_admin_override(): void {
+		$received = null;
+		Functions\when( 'apply_filters' )->alias(
+			static function ( string $hook, $value ) use ( &$received ) {
+				if ( 'taseo_canonical_url' === $hook ) {
+					$received = $value;
+				}
+
+				return $value;
+			}
+		);
+
+		$head = $this->head_for( $this->product_context( array( 'canonical_url' => 'https://example.com/hand-set/' ) ) );
+
+		$this->assertSame( 'https://example.com/hand-set/', $received );
+		$this->assertStringContainsString( 'href="https://example.com/hand-set/"', $head );
+	}
+
+	public function test_a_bad_canonical_filter_result_keeps_the_unfiltered_url(): void {
+		Functions\when( 'apply_filters' )->alias(
+			static fn( string $hook, $value ) => 'taseo_canonical_url' === $hook ? array( 'nope' ) : $value
+		);
+
+		$this->assertStringContainsString(
+			'href="https://example.com/product/vintage-watch/"',
+			$this->head_for( $this->product_context( null ) )
+		);
+	}
+
+	public function test_canonical_is_resolved_once_per_request(): void {
+		$calls = 0;
+		Functions\when( 'apply_filters' )->alias(
+			static function ( string $hook, $value ) use ( &$calls ) {
+				if ( 'taseo_canonical_url' === $hook ) {
+					++$calls;
+				}
+
+				return $value;
+			}
+		);
+		$ctx = $this->product_context( null );
+
+		$this->output->resolve_canonical( $ctx );
+		$this->output->resolve_canonical( $ctx );
+
+		$this->assertSame( 1, $calls );
+	}
+
+	public function test_search_results_are_noindex_follow(): void {
+		$ctx                   = $this->product_context( null );
+		$ctx['object_type']    = 'system_page';
+		$ctx['object_subtype'] = 'search';
+		$ctx['permalink']      = '';
+
+		$this->assertStringContainsString( '<meta name="robots" content="noindex, follow" />', $this->head_for( $ctx ) );
+	}
+
+	public function test_robots_filter_adds_and_drops_unknown_directives(): void {
+		Functions\when( 'apply_filters' )->alias(
+			static fn( string $hook, $value ) => 'taseo_robots' === $hook
+				? array_merge( $value, array( 'NoIndex', 'max-image-preview:large', '"><script>', 'noindex' ) )
+				: $value
+		);
+
+		$this->assertStringContainsString(
+			'<meta name="robots" content="noindex, max-image-preview:large" />',
+			$this->head_for( $this->product_context( null ) )
+		);
+	}
+
+	public function test_robots_filter_can_remove_every_directive(): void {
+		Functions\when( 'apply_filters' )->alias(
+			static fn( string $hook, $value ) => 'taseo_robots' === $hook ? array() : $value
+		);
+
+		$this->assertStringNotContainsString(
+			'name="robots"',
+			$this->head_for( $this->product_context( array( 'robots_noindex' => 1 ) ) )
+		);
+	}
 }

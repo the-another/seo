@@ -95,8 +95,12 @@ class SocialOutput {
 			echo '<meta property="og:description" content="' . esc_attr( $og_description ) . '" />' . "\n";
 		}
 
-		if ( ! empty( $ctx['permalink'] ) ) {
-			echo '<meta property="og:url" content="' . esc_url( (string) $ctx['permalink'] ) . '" />' . "\n";
+		// The canonical, not the raw permalink: shares of any domain's copy
+		// then count toward the one page search engines index.
+		$og_url = $this->meta_output->resolve_canonical( $ctx );
+
+		if ( '' !== $og_url ) {
+			echo '<meta property="og:url" content="' . esc_url( $og_url ) . '" />' . "\n";
 		}
 
 		echo '<meta property="og:site_name" content="' . esc_attr( (string) get_bloginfo( 'name' ) ) . '" />' . "\n";

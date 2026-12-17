@@ -115,10 +115,14 @@ class SchemaGraph {
 			'publisher' => array( '@id' => $identity_id ),
 		);
 
+		// The page's url is its canonical (which may be another domain's
+		// copy); every @id stays on this page's own permalink.
+		$canonical = $this->meta_output->resolve_canonical( $ctx );
+
 		$webpage = array(
 			'@type'      => 'WebPage',
 			'@id'        => $webpage_id,
-			'url'        => $permalink,
+			'url'        => '' !== $canonical ? $canonical : $permalink,
 			'name'       => $this->meta_output->resolve_title( $ctx ),
 			'isPartOf'   => array( '@id' => $website_id ),
 			'breadcrumb' => array( '@id' => $permalink . '#breadcrumb' ),

@@ -569,4 +569,41 @@ class SettingsTest extends TestCase {
 		Functions\when( 'get_option' )->justReturn( array( 'analytics_ga4_linker_domains' => array( 'www.example.com', 'bad host' ) ) );
 		$this->assertSame( array( 'www.example.com' ), ( new Settings() )->get_ga4_linker_domains() );
 	}
+
+	/**
+	 * A subtype split only to route rows (one per canonical home) reads every
+	 * setting from the subtype the admin configures.
+	 */
+	public function test_an_aliased_subtype_reads_its_parents_settings(): void {
+		Functions\when( 'get_option' )->justReturn(
+			array(
+				'title_templates'            => array( 'post:auction' => '%%title%% at auction' ),
+				'description_templates'      => array( 'post:auction' => 'Lots in %%title%%' ),
+				'schema_types'               => array( 'auction' => 'Event' ),
+				'sitemap_cache_ttl_overrides' => array( 'auction' => 3600 ),
+				'sitemap_disabled_families'  => array( 'auction' ),
+			)
+		);
+		Functions\when( 'apply_filters' )->alias(
+			static fn( string $hook, $value ) => 'taseo_settings_subtype' === $hook && 'auction__farm' === $value ? 'auction' : $value
+		);
+
+		$settings = new Settings();
+
+		$this->assertSame( 'auction', $settings->settings_subtype( 'post', 'auction__farm' ) );
+		$this->assertSame( '%%title%% at auction', $settings->get_title_template( 'post', 'auction__farm' ) );
+		$this->assertSame( 'Lots in %%title%%', $settings->get_description_template( 'post', 'auction__farm' ) );
+		$this->assertSame( 'Event', $settings->get_schema_type( 'auction__farm', 'product' ) );
+		$this->assertSame( 3600, $settings->get_sitemap_cache_ttl_for( 'auction__farm' ) );
+		$this->assertFalse( $settings->is_sitemap_family_enabled( 'auction__farm' ) );
+	}
+
+	public function test_a_bad_settings_subtype_answer_keeps_the_subtype(): void {
+		Functions\when( 'get_option' )->justReturn( array() );
+		Functions\when( 'apply_filters' )->alias(
+			static fn( string $hook, $value ) => 'taseo_settings_subtype' === $hook ? array( 'x' ) : $value
+		);
+
+		$this->assertSame( 'auction__farm', ( new Settings() )->settings_subtype( 'post', 'auction__farm' ) );
+	}
 }
