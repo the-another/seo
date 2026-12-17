@@ -32,6 +32,10 @@ class SitemapServerTest extends TestCase {
 		$this->storage  = Mockery::mock( SitemapStorage::class );
 		$this->settings = Mockery::mock( Settings::class );
 
+		// No renamed families by default: URL name = subtype key.
+		$this->storage->shouldReceive( 'is_retired_name' )->andReturn( false )->byDefault();
+		$this->storage->shouldReceive( 'get_subtype_for_slug' )->andReturnUsing( static fn( string $slug ): string => $slug )->byDefault();
+
 		Functions\when( 'home_url' )->alias( fn( string $path = '' ): string => 'https://example.com' . $path );
 		Functions\when( 'esc_url' )->returnArg();
 		Functions\when( 'wp_unslash' )->returnArg();
@@ -960,5 +964,84 @@ class SitemapServerTest extends TestCase {
 		$server->maybe_serve( false );
 
 		$this->assertContains( 'X-TASEO-Sitemap-Source: file', $server->headers );
+	}
+
+	// ---------------------------------------------------------------------
+	// Renamed families (taseo_sitemap_slugs, 1.9.0).
+	// ---------------------------------------------------------------------
+
+	public function test_an_old_family_name_redirects_permanently_to_the_new_file(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->settings->shouldReceive( 'get_sitemap_cache_ttl' )->andReturn( 86400 );
+		$this->request_chunk( 'vendor_store', '2' );
+		$this->storage->shouldReceive( 'is_retired_name' )->with( 'vendor_store' )->andReturn( true );
+		$this->storage->shouldReceive( 'get_file_name' )->with( array( 'object_subtype' => 'vendor_store', 'chunk_number' => 2 ) )->andReturn( 'auctioneer-sitemap-2.xml' );
+		$this->files->shouldNotReceive( 'get_by_subtype_and_number' );
+		$this->storage->shouldNotReceive( 'exists' );
+
+		Functions\expect( 'status_header' )->once()->with( 301 );
+
+		$server = $this->recording_server();
+		$server->maybe_serve( false );
+
+		$this->assertContains( 'Location: https://example.com/auctioneer-sitemap-2.xml', $server->headers );
+	}
+
+	public function test_a_new_family_name_serves_the_chunk_of_its_subtype(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->settings->shouldReceive( 'get_sitemap_cache_ttl_for' )->with( 'vendor_store' )->andReturn( 86400 );
+		$this->request_chunk( 'auctioneer', '1' );
+		$this->storage->shouldReceive( 'get_subtype_for_slug' )->with( 'auctioneer' )->andReturn( 'vendor_store' );
+
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->once()->with( 'vendor_store', 1 )
+			->andReturn( array( 'id' => '4', 'link_count' => '120', 'generated_at' => '2026-12-17 10:00:00' ) );
+		$this->storage->shouldReceive( 'exists' )->once()->with( array( 'object_subtype' => 'vendor_store', 'chunk_number' => 1 ) )->andReturn( true );
+		$this->storage->shouldReceive( 'stream' )->once()->andReturn( true );
+
+		Functions\expect( 'status_header' )->once()->with( 200 );
+
+		$this->recording_server()->maybe_serve( false );
+	}
+
+	public function test_a_listed_chunk_without_its_file_is_rendered_live_not_404(): void {
+		// The family was renamed and the sweep has not written the new-named
+		// file yet: the index already lists it, so it must answer.
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->settings->shouldReceive( 'get_sitemap_cache_ttl_for' )->andReturn( 86400 );
+		$this->settings->shouldReceive( 'is_sitemap_family_enabled' )->with( 'product' )->andReturn( true );
+		$this->request_chunk();
+
+		$row = array( 'id' => '3', 'link_count' => '412', 'generated_at' => '2026-12-17 10:00:00' );
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->once()->with( 'product', 3 )->andReturn( $row );
+		$this->storage->shouldReceive( 'exists' )->once()->andReturn( false );
+
+		$writer = Mockery::mock( SitemapFileWriter::class );
+		$writer->shouldReceive( 'render_live' )->once()->with( $row )->andReturn( '<urlset>live</urlset>' );
+
+		Functions\expect( 'status_header' )->once()->with( 200 );
+
+		$server = $this->recording_server( $writer );
+		ob_start();
+		$server->maybe_serve( false );
+		$output = ob_get_clean();
+
+		$this->assertSame( '<urlset>live</urlset>', $output );
+		$this->assertContains( 'Cache-Control: public, max-age=86400', $server->headers );
+	}
+
+	public function test_a_missing_file_of_a_disabled_family_is_still_404(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->settings->shouldReceive( 'get_sitemap_cache_ttl_for' )->andReturn( 86400 );
+		$this->settings->shouldReceive( 'is_sitemap_family_enabled' )->with( 'product' )->andReturn( false );
+		$this->request_chunk();
+
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->once()->andReturn( array( 'id' => '3', 'link_count' => '412', 'generated_at' => '2026-12-17 10:00:00' ) );
+		$this->storage->shouldReceive( 'exists' )->once()->andReturn( false );
+		$writer = Mockery::mock( SitemapFileWriter::class );
+		$writer->shouldNotReceive( 'render_live' );
+
+		Functions\expect( 'status_header' )->once()->with( 404 );
+
+		$this->recording_server( $writer )->maybe_serve( false );
 	}
 }

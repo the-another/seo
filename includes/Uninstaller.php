@@ -13,6 +13,7 @@ use TheAnother\Plugin\SEO\Database\SitemapFilesTable;
 use TheAnother\Plugin\SEO\Indexable\IndexableBackfill;
 use TheAnother\Plugin\SEO\Settings\Settings;
 use TheAnother\Plugin\SEO\Sitemap\SitemapStorage;
+use TheAnother\Plugin\SEO\Sitemap\SitemapSweeper;
 use TheAnother\Plugin\SEO\Verification\MethodMigration;
 
 /**
@@ -70,6 +71,7 @@ class Uninstaller {
 		Installer::FLUSH_REWRITE_OPTION,
 		IndexableBackfill::PROGRESS_OPTION,
 		IndexableBackfill::CHAINS_OPTION,
+		SitemapSweeper::SLUGS_OPTION,
 		MethodMigration::VERSION_OPTION,
 		MethodMigration::NOTICE_OPTION,
 	);

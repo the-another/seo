@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `taseo_sitemap_slugs` filter: give a sitemap family a public file name without renaming its key. It takes a map of subtype key to slug, for example `array( 'vendor_store' => 'auctioneer' )`, and the family's files become `auctioneer-sitemap-{n}.xml` while its rows, settings and filters keep the key. An invalid entry is dropped and its family keeps its key name: a slug outside `[a-z0-9_-]`, one already taken, or another mapped family's key. ([#37](https://github.com/the-another/seo/issues/37))
+- **Old file names.** A request for a renamed family's old file name (`vendor_store-sitemap-1.xml`) answers 301 to the new one. When the map changes, the sweep marks the affected families dirty and rewrites their files under the new names, and the orphan cleaner removes the old-named files. ([#37](https://github.com/the-another/seo/issues/37))
+
+### Changed
+
+- A chunk that the index lists but whose file is missing is now rendered live from the database instead of answering 404, so a URL the index advertises always answers. This covers the gap until the sweep writes a renamed family's new file. A disabled family's chunk is still 404. ([#37](https://github.com/the-another/seo/issues/37))
+
 ## [1.8.0] - 2026-12-17
 
 ### Changed

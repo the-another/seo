@@ -244,14 +244,37 @@ class SitemapServer {
 	 * @return void
 	 */
 	private function serve_chunk(): void {
-		$subtype = sanitize_key( (string) get_query_var( 'taseo_sitemap_subtype' ) );
-		$number  = (int) get_query_var( 'taseo_sitemap_chunk' );
+		// The URL carries the public slug (SitemapStorage::get_slug()); the
+		// registry, settings and filters all speak the subtype key.
+		$name   = sanitize_key( (string) get_query_var( 'taseo_sitemap_subtype' ) );
+		$number = (int) get_query_var( 'taseo_sitemap_chunk' );
 
-		if ( '' === $subtype || $number < 1 ) {
+		if ( '' === $name || $number < 1 ) {
 			status_header( 404 );
 
 			return;
 		}
+
+		if ( $this->storage->is_retired_name( $name ) ) {
+			// A renamed family's old file name: send crawlers to the new one
+			// for good, so they swap the URL instead of losing the chunk.
+			$this->send_cache_control( $this->settings->get_sitemap_cache_ttl() );
+			status_header( 301 );
+			$this->send_header(
+				'Location: ' . home_url(
+					'/' . $this->storage->get_file_name(
+						array(
+							'object_subtype' => $name,
+							'chunk_number'   => $number,
+						)
+					)
+				)
+			);
+
+			return;
+		}
+
+		$subtype = $this->storage->get_subtype_for_slug( $name );
 
 		$chunk = array(
 			'object_subtype' => $subtype,
@@ -326,6 +349,24 @@ class SitemapServer {
 			status_header( 410 );
 
 			return;
+		}
+
+		if ( null !== $generated_at && null !== $this->writer && $this->settings->is_sitemap_family_enabled( $subtype ) ) {
+			// Listed in the index but its file is not there, most often
+			// because the family was renamed and the sweep has not rewritten
+			// it under the new name yet. Render it from the database rather
+			// than answer 404 for a URL the index itself advertises.
+			$xml = $this->writer->render_live( $row );
+
+			if ( null !== $xml ) {
+				status_header( 200 );
+				$this->send_xml_headers();
+				$this->send_last_modified( $generated_at );
+				$this->send_cache_control( $ttl );
+				echo $this->filter_xml( $xml ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML document; every value escaped during rendering.
+
+				return;
+			}
 		}
 
 		status_header( 404 );

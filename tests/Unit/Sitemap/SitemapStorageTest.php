@@ -302,4 +302,73 @@ class SitemapStorageTest extends TestCase {
 
 		$this->assertFalse( ( new SitemapStorage() )->delete_directory() );
 	}
+
+	// ---------------------------------------------------------------------
+	// Public slugs (taseo_sitemap_slugs, 1.9.0).
+	// ---------------------------------------------------------------------
+
+	public function test_a_renamed_subtypes_files_carry_its_slug_and_parse_back_to_the_key(): void {
+		Monkey\Filters\expectApplied( 'taseo_sitemap_slugs' )->andReturn( array( 'vendor_store' => 'auctioneer' ) );
+		$storage = new SitemapStorage();
+
+		$this->assertSame( 'auctioneer-sitemap-2.xml', $storage->get_file_name( array( 'object_subtype' => 'vendor_store', 'chunk_number' => 2 ) ) );
+		$this->assertSame( 'product-sitemap-1.xml', $storage->get_file_name( array( 'object_subtype' => 'product', 'chunk_number' => 1 ) ) );
+		$this->assertSame( array( 'object_subtype' => 'vendor_store', 'chunk_number' => 2 ), $storage->parse_file_name( 'auctioneer-sitemap-2.xml' ) );
+		$this->assertSame( 'vendor_store', $storage->get_subtype_for_slug( 'auctioneer' ) );
+		$this->assertSame( 'product', $storage->get_subtype_for_slug( 'product' ) );
+	}
+
+	public function test_the_old_name_is_retired_and_parses_to_a_stale_file_name(): void {
+		Monkey\Filters\expectApplied( 'taseo_sitemap_slugs' )->andReturn( array( 'vendor_store' => 'auctioneer' ) );
+		$storage = new SitemapStorage();
+
+		$this->assertTrue( $storage->is_retired_name( 'vendor_store' ) );
+		$this->assertFalse( $storage->is_retired_name( 'auctioneer' ) );
+		$this->assertFalse( $storage->is_retired_name( 'product' ) );
+
+		// The old file parses to its chunk, whose current name differs: stale.
+		$chunk = $storage->parse_file_name( 'vendor_store-sitemap-1.xml' );
+		$this->assertSame( array( 'object_subtype' => 'vendor_store', 'chunk_number' => 1 ), $chunk );
+		$this->assertNotSame( 'vendor_store-sitemap-1.xml', $storage->get_file_name( $chunk ) );
+	}
+
+	public function test_invalid_slug_entries_are_dropped_one_by_one(): void {
+		Monkey\Filters\expectApplied( 'taseo_sitemap_slugs' )->andReturn(
+			array(
+				'vendor_store' => 'auctioneer',
+				'vendor_items' => 'auctioneer',     // taken by another subtype.
+				'page'         => 'Bad Slug!',      // outside [a-z0-9_-].
+				'post'         => 'product',        // another mapped subtype's own key.
+				'product'      => 'goods',
+				'category'     => 'category',       // unchanged: not a rename.
+				'tag'          => 7,                // not a string.
+			)
+		);
+
+		$this->assertSame( array( 'vendor_store' => 'auctioneer', 'product' => 'goods' ), ( new SitemapStorage() )->get_slugs() );
+	}
+
+	public function test_a_non_array_filter_result_renames_nothing(): void {
+		Monkey\Filters\expectApplied( 'taseo_sitemap_slugs' )->andReturn( 'auctioneer' );
+
+		$this->assertSame( array(), ( new SitemapStorage() )->get_slugs() );
+	}
+
+	public function test_name_based_delete_and_mtime_act_on_the_named_file(): void {
+		$dir = sys_get_temp_dir() . '/taseo-slug-' . uniqid();
+		mkdir( $dir . '/' . SitemapStorage::DIRECTORY, 0777, true );
+		file_put_contents( $dir . '/' . SitemapStorage::DIRECTORY . '/vendor_store-sitemap-1.xml', '<urlset/>' );
+		$this->stub_uploads( $dir );
+		Monkey\Functions\when( 'wp_delete_file' )->alias( 'unlink' );
+		$storage = new SitemapStorage();
+
+		$this->assertIsInt( $storage->modified_time_by_name( 'vendor_store-sitemap-1.xml' ) );
+		$this->assertNull( $storage->modified_time_by_name( 'missing-sitemap-1.xml' ) );
+
+		$storage->delete_by_name( '../vendor_store-sitemap-1.xml' ); // basename()d: stays in the directory.
+		$this->assertFileDoesNotExist( $dir . '/' . SitemapStorage::DIRECTORY . '/vendor_store-sitemap-1.xml' );
+
+		rmdir( $dir . '/' . SitemapStorage::DIRECTORY );
+		rmdir( $dir );
+	}
 }

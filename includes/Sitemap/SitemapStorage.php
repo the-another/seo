@@ -64,18 +64,106 @@ class SitemapStorage {
 	}
 
 	/**
-	 * File name for a chunk: {subtype}-sitemap-{n}.xml.
+	 * Public names of renamed subtypes, from the `taseo_sitemap_slugs` filter.
+	 *
+	 * A subtype's chunk files are named after the subtype key by default
+	 * (`vendor_store-sitemap-1.xml`). An integration can give a family a
+	 * public name without renaming the key its rows, settings and filters
+	 * use: the key stays internal, only file names and URLs change. Entries
+	 * are dropped one by one when invalid: a slug outside `[a-z0-9_-]`, one
+	 * already given to another subtype, or one that is another mapped
+	 * subtype's own key (the two names would collide).
+	 *
+	 * @since 1.9.0
+	 * @return array<string, string> Subtype key => public slug, only those that differ.
+	 */
+	public function get_slugs(): array {
+		/**
+		 * Filters the public file-name slug of sitemap subtypes.
+		 *
+		 * @since 1.9.0
+		 *
+		 * @param array<string, string> $slugs Subtype key => slug, e.g.
+		 *                                     array( 'vendor_store' => 'auctioneer' ).
+		 */
+		$raw   = apply_filters( 'taseo_sitemap_slugs', array() );
+		$slugs = array();
+
+		if ( ! is_array( $raw ) ) {
+			return $slugs;
+		}
+
+		foreach ( $raw as $subtype => $slug ) {
+			$subtype = (string) $subtype;
+			$slug    = is_string( $slug ) ? $slug : '';
+
+			if ( '' === $subtype || $slug === $subtype || 1 !== preg_match( '/^[a-z0-9_-]+$/', $slug ) ) {
+				continue;
+			}
+
+			if ( in_array( $slug, $slugs, true ) || array_key_exists( $slug, $raw ) ) {
+				continue;
+			}
+
+			$slugs[ $subtype ] = $slug;
+		}
+
+		return $slugs;
+	}
+
+	/**
+	 * Public slug of a subtype: its mapped name, or the key itself.
+	 *
+	 * @since 1.9.0
+	 * @param string $subtype Subtype key.
+	 * @return string Slug.
+	 */
+	public function get_slug( string $subtype ): string {
+		return $this->get_slugs()[ $subtype ] ?? $subtype;
+	}
+
+	/**
+	 * Subtype a public slug stands for: the one mapped to it, or the slug
+	 * itself when nothing is.
+	 *
+	 * @since 1.9.0
+	 * @param string $slug Public slug from a URL or file name.
+	 * @return string Subtype key.
+	 */
+	public function get_subtype_for_slug( string $slug ): string {
+		$subtype = array_search( $slug, $this->get_slugs(), true );
+
+		return false === $subtype ? $slug : (string) $subtype;
+	}
+
+	/**
+	 * Whether a name is a renamed subtype's old public name: its key, which
+	 * now answers with a redirect to the mapped slug.
+	 *
+	 * @since 1.9.0
+	 * @param string $name Name from a URL.
+	 * @return bool
+	 */
+	public function is_retired_name( string $name ): bool {
+		return array_key_exists( $name, $this->get_slugs() );
+	}
+
+	/**
+	 * File name for a chunk: {slug}-sitemap-{n}.xml, the slug being the
+	 * subtype's public name (get_slug()).
 	 *
 	 * @since 0.3.0
 	 * @param array<string, mixed> $chunk Registry row (object_subtype, chunk_number).
 	 * @return string File name.
 	 */
 	public function get_file_name( array $chunk ): string {
-		return sprintf( '%s-sitemap-%d.xml', (string) $chunk['object_subtype'], (int) $chunk['chunk_number'] );
+		return sprintf( '%s-sitemap-%d.xml', $this->get_slug( (string) $chunk['object_subtype'] ), (int) $chunk['chunk_number'] );
 	}
 
 	/**
 	 * Split a chunk file name back into the subtype and number that built it.
+	 *
+	 * Since 1.9.0 the name carries the subtype's public slug, mapped back here.
 	 *
 	 * The inverse of get_file_name(), and deliberately next to it: this class
 	 * is the only place that knows the {subtype}-sitemap-{n}.xml convention,
@@ -107,8 +195,12 @@ class SitemapStorage {
 			return null;
 		}
 
+		// The name carries the public slug; map it back to the subtype key.
+		// A retired name (a renamed subtype's old key) parses to that key,
+		// so get_file_name() of the result differs from the name: the
+		// caller can tell a stale file from a current one.
 		return array(
-			'object_subtype' => $matches[1],
+			'object_subtype' => $this->get_subtype_for_slug( $matches[1] ),
 			'chunk_number'   => $number,
 		);
 	}
@@ -231,7 +323,21 @@ class SitemapStorage {
 	 * @return void
 	 */
 	public function delete( array $chunk ): void {
-		$path = $this->get_file_path( $chunk );
+		$this->delete_by_name( $this->get_file_name( $chunk ) );
+	}
+
+	/**
+	 * Delete a file of the sitemap directory by its bare name.
+	 *
+	 * For a file whose name no longer matches its chunk (a renamed family's
+	 * old file), which delete() would miss.
+	 *
+	 * @since 1.9.0
+	 * @param string $file_name Bare file name, as list_files() returns it.
+	 * @return void
+	 */
+	public function delete_by_name( string $file_name ): void {
+		$path = trailingslashit( $this->get_directory_path() ) . basename( $file_name );
 
 		if ( file_exists( $path ) ) {
 			wp_delete_file( $path );
@@ -257,7 +363,18 @@ class SitemapStorage {
 	 * @return int|null Unix timestamp, or null when the file is absent or unreadable.
 	 */
 	public function modified_time( array $chunk ): ?int {
-		$path = $this->get_file_path( $chunk );
+		return $this->modified_time_by_name( $this->get_file_name( $chunk ) );
+	}
+
+	/**
+	 * Modification time of a file of the sitemap directory, by bare name.
+	 *
+	 * @since 1.9.0
+	 * @param string $file_name Bare file name.
+	 * @return int|null Unix time, or null when absent or unreadable.
+	 */
+	public function modified_time_by_name( string $file_name ): ?int {
+		$path = trailingslashit( $this->get_directory_path() ) . basename( $file_name );
 
 		if ( ! file_exists( $path ) ) {
 			return null;
