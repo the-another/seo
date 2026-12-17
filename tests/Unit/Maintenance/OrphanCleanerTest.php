@@ -58,6 +58,10 @@ class OrphanCleanerTest extends TestCase {
 		$this->settings->shouldReceive( 'get_enabled_post_types' )->andReturn( array( 'post', 'product' ) )->byDefault();
 		$this->settings->shouldReceive( 'get_enabled_taxonomies' )->andReturn( array( 'category' ) )->byDefault();
 		$this->families->shouldReceive( 'all' )->andReturn( array( 'vendor_store' => 'Stores' ) )->byDefault();
+		// No renamed families by default: a chunk's file name is its subtype's.
+		$this->storage->shouldReceive( 'get_file_name' )->andReturnUsing(
+			static fn( array $chunk ): string => $chunk['object_subtype'] . '-sitemap-' . $chunk['chunk_number'] . '.xml'
+		)->byDefault();
 		$this->subtypes->shouldReceive( 'all' )->andReturn( array( 'product' => array( 'aucteeno_item' => 'Item' ) ) )->byDefault();
 		$this->subtypes->shouldReceive( 'post_type_for' )->andReturnUsing(
 			static fn( string $subtype ): string => 'aucteeno_item' === $subtype ? 'product' : $subtype
@@ -430,9 +434,26 @@ class OrphanCleanerTest extends TestCase {
 		);
 	}
 
+	public function test_deletes_a_renamed_familys_old_file_even_though_its_chunk_is_listed(): void {
+		// vendor_store was renamed to "auctioneer": its chunk is listed and
+		// now lives in auctioneer-sitemap-1.xml, so the old-named file is
+		// stale; the new one is kept.
+		$this->use_real_listable_predicate();
+		$this->storage->shouldReceive( 'modified_time_by_name' )->andReturn( time() - OrphanCleaner::MIN_FILE_AGE - 1 );
+		$this->storage->shouldReceive( 'list_files' )->once()->andReturn( array( 'vendor_store-sitemap-1.xml', 'auctioneer-sitemap-1.xml' ) );
+		$this->storage->shouldReceive( 'parse_file_name' )->andReturn( array( 'object_subtype' => 'vendor_store', 'chunk_number' => 1 ) );
+		$this->storage->shouldReceive( 'get_file_name' )->andReturn( 'auctioneer-sitemap-1.xml' );
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->with( 'vendor_store', 1 )
+			->andReturn( array( 'link_count' => 5, 'generated_at' => '2026-12-17 10:00:00' ) );
+
+		$this->storage->shouldReceive( 'delete_by_name' )->once()->with( 'vendor_store-sitemap-1.xml' );
+
+		$this->assertSame( 1, $this->cleaner->clean( false, OrphanCleaner::ONLY_FILES )['files'] );
+	}
+
 	public function test_deletes_files_with_no_live_chunk_behind_them(): void {
 		$this->use_real_listable_predicate();
-		$this->storage->shouldReceive( 'modified_time' )->andReturn( time() - OrphanCleaner::MIN_FILE_AGE - 1 );
+		$this->storage->shouldReceive( 'modified_time_by_name' )->andReturn( time() - OrphanCleaner::MIN_FILE_AGE - 1 );
 		$this->storage->shouldReceive( 'list_files' )->once()->andReturn(
 			array(
 				'gone-sitemap-1.xml',      // no registry row.
@@ -461,20 +482,20 @@ class OrphanCleanerTest extends TestCase {
 		$this->files->shouldReceive( 'get_by_subtype_and_number' )->with( 'live', 4 )
 			->andReturn( array( 'link_count' => 12, 'generated_at' => '2026-08-01 00:00:00' ) );
 
-		$this->storage->shouldReceive( 'delete' )->once()->with( array( 'object_subtype' => 'gone', 'chunk_number' => 1 ) );
-		$this->storage->shouldReceive( 'delete' )->once()->with( array( 'object_subtype' => 'tombstoned', 'chunk_number' => 2 ) );
-		$this->storage->shouldReceive( 'delete' )->once()->with( array( 'object_subtype' => 'suspended', 'chunk_number' => 3 ) );
+		$this->storage->shouldReceive( 'delete_by_name' )->once()->with( 'gone-sitemap-1.xml' );
+		$this->storage->shouldReceive( 'delete_by_name' )->once()->with( 'tombstoned-sitemap-2.xml' );
+		$this->storage->shouldReceive( 'delete_by_name' )->once()->with( 'suspended-sitemap-3.xml' );
 
 		$this->assertSame( 3, $this->cleaner->clean( false, OrphanCleaner::ONLY_FILES )['files'] );
 	}
 
 	public function test_dry_run_counts_files_without_deleting(): void {
 		$this->use_real_listable_predicate();
-		$this->storage->shouldReceive( 'modified_time' )->andReturn( time() - OrphanCleaner::MIN_FILE_AGE - 1 );
+		$this->storage->shouldReceive( 'modified_time_by_name' )->andReturn( time() - OrphanCleaner::MIN_FILE_AGE - 1 );
 		$this->storage->shouldReceive( 'list_files' )->once()->andReturn( array( 'gone-sitemap-1.xml' ) );
 		$this->storage->shouldReceive( 'parse_file_name' )->andReturn( array( 'object_subtype' => 'gone', 'chunk_number' => 1 ) );
 		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn( null );
-		$this->storage->shouldNotReceive( 'delete' );
+		$this->storage->shouldNotReceive( 'delete_by_name' );
 
 		$this->assertSame( 1, $this->cleaner->clean( true, OrphanCleaner::ONLY_FILES )['files'] );
 	}
@@ -490,8 +511,8 @@ class OrphanCleanerTest extends TestCase {
 		$this->storage->shouldReceive( 'list_files' )->once()->andReturn( array( 'rebuilding-sitemap-1.xml' ) );
 		$this->storage->shouldReceive( 'parse_file_name' )->andReturn( array( 'object_subtype' => 'rebuilding', 'chunk_number' => 1 ) );
 		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn( array( 'link_count' => 12, 'generated_at' => null ) );
-		$this->storage->shouldReceive( 'modified_time' )->once()->andReturn( time() - 5 );
-		$this->storage->shouldNotReceive( 'delete' );
+		$this->storage->shouldReceive( 'modified_time_by_name' )->once()->andReturn( time() - 5 );
+		$this->storage->shouldNotReceive( 'delete_by_name' );
 
 		$this->assertSame( 0, $this->cleaner->clean( false, OrphanCleaner::ONLY_FILES )['files'] );
 	}
@@ -501,8 +522,8 @@ class OrphanCleanerTest extends TestCase {
 		$this->storage->shouldReceive( 'list_files' )->once()->andReturn( array( 'gone-sitemap-1.xml' ) );
 		$this->storage->shouldReceive( 'parse_file_name' )->andReturn( array( 'object_subtype' => 'gone', 'chunk_number' => 1 ) );
 		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn( null );
-		$this->storage->shouldReceive( 'modified_time' )->once()->andReturn( null );
-		$this->storage->shouldNotReceive( 'delete' );
+		$this->storage->shouldReceive( 'modified_time_by_name' )->once()->andReturn( null );
+		$this->storage->shouldNotReceive( 'delete_by_name' );
 
 		$this->assertSame( 0, $this->cleaner->clean( false, OrphanCleaner::ONLY_FILES )['files'] );
 	}
@@ -518,7 +539,7 @@ class OrphanCleanerTest extends TestCase {
 		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn( $row );
 		$this->files->shouldReceive( 'is_listable' )->once()->with( $row )->andReturn( true );
 
-		$this->storage->shouldNotReceive( 'delete' );
+		$this->storage->shouldNotReceive( 'delete_by_name' );
 
 		$this->assertSame( 0, $this->cleaner->clean( false, OrphanCleaner::ONLY_FILES )['files'] );
 	}
@@ -574,8 +595,8 @@ class OrphanCleanerTest extends TestCase {
 		$this->storage->shouldReceive( 'list_files' )->once()->andReturn( array( 'gone-sitemap-1.xml' ) );
 		$this->storage->shouldReceive( 'parse_file_name' )->andReturn( array( 'object_subtype' => 'gone', 'chunk_number' => 1 ) );
 		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn( null );
-		$this->storage->shouldReceive( 'modified_time' )->andReturn( time() - OrphanCleaner::MIN_FILE_AGE - 1 );
-		$this->storage->shouldReceive( 'delete' )->once();
+		$this->storage->shouldReceive( 'modified_time_by_name' )->andReturn( time() - OrphanCleaner::MIN_FILE_AGE - 1 );
+		$this->storage->shouldReceive( 'delete_by_name' )->once();
 
 		$result = $this->cleaner->clean( false, null );
 

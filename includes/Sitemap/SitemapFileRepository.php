@@ -257,6 +257,20 @@ class SitemapFileRepository {
 	}
 
 	/**
+	 * Flag every chunk of one subtype for rebuild (its public slug changed).
+	 *
+	 * @since 1.9.0
+	 * @param string $object_subtype Subtype key.
+	 * @return void
+	 */
+	public function mark_subtype_dirty( string $object_subtype ): void {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->update( SitemapFilesTable::get_table_name(), array( 'is_dirty' => 1 ), array( 'object_subtype' => $object_subtype ) );
+	}
+
+	/**
 	 * Flag every chunk for rebuild (permalink structure changed).
 	 *
 	 * @return void

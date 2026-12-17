@@ -167,6 +167,7 @@ test.describe( 'uninstall', () => {
 			'taseo_settings',
 			'taseo_db_version',
 			'taseo_sitemap_db_version',
+			'taseo_sitemap_slugs_applied',
 			'taseo_needs_backfill',
 			'taseo_needs_rewrite_flush',
 			'taseo_backfill_progress',

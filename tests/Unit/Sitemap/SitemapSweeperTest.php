@@ -35,6 +35,10 @@ class SitemapSweeperTest extends TestCase {
 		$this->storage  = Mockery::mock( SitemapStorage::class );
 		$this->settings = Mockery::mock( Settings::class );
 
+		// No renamed families, matching what was last applied.
+		$this->storage->shouldReceive( 'get_slugs' )->andReturn( array() )->byDefault();
+		Functions\when( 'get_option' )->justReturn( array() );
+
 		$this->sweeper = new SitemapSweeper( $this->files, $this->writer, $this->storage, $this->settings );
 	}
 
@@ -202,5 +206,32 @@ class SitemapSweeperTest extends TestCase {
 		$this->assertContains( SitemapSweeper::HOOK, $names );
 		$this->assertContains( 'taseo_permalinks_rebuilt', $names );
 		$this->assertContains( 'init', $names );
+	}
+
+	public function test_a_changed_slug_marks_the_renamed_and_un_renamed_subtypes_dirty_once(): void {
+		// Applied: vendor_store => vendor, page => pages. Now: vendor_store =>
+		// auctioneer, page back to its key. Both moved; product never did.
+		$this->storage->shouldReceive( 'get_slugs' )->andReturn( array( 'vendor_store' => 'auctioneer' ) );
+		Functions\when( 'get_option' )->justReturn( array( 'vendor_store' => 'vendor', 'page' => 'pages' ) );
+		$this->files->shouldReceive( 'mark_subtype_dirty' )->once()->with( 'vendor_store' );
+		$this->files->shouldReceive( 'mark_subtype_dirty' )->once()->with( 'page' );
+		$this->files->shouldReceive( 'get_chunks_for_subtype' )->with( 'vendor_store' )->andReturn( array( array( 'chunk_number' => 1 ), array( 'chunk_number' => 2 ) ) );
+		$this->files->shouldReceive( 'get_chunks_for_subtype' )->with( 'page' )->andReturn( array( array( 'chunk_number' => 1 ) ) );
+		// The files under the names they were written with go at once.
+		$this->storage->shouldReceive( 'delete_by_name' )->once()->with( 'vendor-sitemap-1.xml' );
+		$this->storage->shouldReceive( 'delete_by_name' )->once()->with( 'vendor-sitemap-2.xml' );
+		$this->storage->shouldReceive( 'delete_by_name' )->once()->with( 'pages-sitemap-1.xml' );
+		Functions\expect( 'update_option' )->once()->with( SitemapSweeper::SLUGS_OPTION, array( 'vendor_store' => 'auctioneer' ), false );
+
+		$this->sweeper->apply_slug_changes();
+	}
+
+	public function test_an_unchanged_slug_map_marks_nothing(): void {
+		$this->storage->shouldReceive( 'get_slugs' )->andReturn( array( 'vendor_store' => 'auctioneer' ) );
+		Functions\when( 'get_option' )->justReturn( array( 'vendor_store' => 'auctioneer' ) );
+		$this->files->shouldNotReceive( 'mark_subtype_dirty' );
+		Functions\expect( 'update_option' )->never();
+
+		$this->sweeper->apply_slug_changes();
 	}
 }

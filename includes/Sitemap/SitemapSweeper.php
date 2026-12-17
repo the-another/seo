@@ -55,6 +55,14 @@ class SitemapSweeper {
 	public const INTERVAL = 300;
 
 	/**
+	 * The subtype => slug map the stored files were last named under.
+	 *
+	 * @since 1.9.0
+	 * @var string
+	 */
+	public const SLUGS_OPTION = 'taseo_sitemap_slugs_applied';
+
+	/**
 	 * Constructor.
 	 *
 	 * @param SitemapFileRepository $files    Registry repository.
@@ -137,6 +145,8 @@ class SitemapSweeper {
 			return;
 		}
 
+		$this->apply_slug_changes();
+
 		$disabled = $this->settings->get_disabled_sitemap_families();
 		$dirty    = $this->files->get_dirty_chunks( self::BATCH_SIZE, $disabled );
 		$rebuilt  = 0;
@@ -154,6 +164,49 @@ class SitemapSweeper {
 		if ( self::BATCH_SIZE === count( $dirty ) && self::BATCH_SIZE === $rebuilt && 0 < $this->files->count_dirty( $disabled ) ) {
 			as_enqueue_async_action( self::HOOK, array(), self::GROUP );
 		}
+	}
+
+	/**
+	 * Rewrite a family's files when its public slug changed.
+	 *
+	 * The files are named after the slug (SitemapStorage::get_file_name()),
+	 * so a renamed family's files still carry the old name until rewritten.
+	 * Every subtype whose slug differs from the map the files were last
+	 * written under is marked dirty; this sweep and the next write them under
+	 * the new name, and its old-named files are deleted at once. The server
+	 * renders such a chunk live meanwhile.
+	 *
+	 * @since 1.9.0
+	 * @return void
+	 */
+	public function apply_slug_changes(): void {
+		$current = $this->storage->get_slugs();
+		$applied = get_option( self::SLUGS_OPTION, array() );
+		$applied = is_array( $applied ) ? $applied : array();
+
+		if ( $current === $applied ) {
+			return;
+		}
+
+		foreach ( array_unique( array_merge( array_keys( $current ), array_keys( $applied ) ) ) as $subtype ) {
+			$subtype  = (string) $subtype;
+			$old_slug = (string) ( $applied[ $subtype ] ?? $subtype );
+
+			if ( ( $current[ $subtype ] ?? $subtype ) === $old_slug ) {
+				continue;
+			}
+
+			$this->files->mark_subtype_dirty( $subtype );
+
+			// Remove the files under the old name now. Where a static-serve
+			// rule answers from disk, a file left behind would go on being
+			// served (stale) in place of the redirect to its new name.
+			foreach ( $this->files->get_chunks_for_subtype( $subtype ) as $chunk ) {
+				$this->storage->delete_by_name( SitemapStorage::file_name_for( $old_slug, (int) $chunk['chunk_number'] ) );
+			}
+		}
+
+		update_option( self::SLUGS_OPTION, $current, false );
 	}
 
 	/**

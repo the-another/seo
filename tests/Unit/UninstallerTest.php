@@ -117,6 +117,7 @@ class UninstallerTest extends TestCase {
 				'taseo_needs_rewrite_flush',
 				'taseo_settings',
 				'taseo_sitemap_db_version',
+				'taseo_sitemap_slugs_applied',
 				'taseo_verification_method_migrated',
 				'taseo_verification_migration_notice',
 			),

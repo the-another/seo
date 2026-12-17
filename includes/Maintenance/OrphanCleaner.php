@@ -478,7 +478,12 @@ class OrphanCleaner {
 
 			$row = $this->files->get_by_subtype_and_number( $chunk['object_subtype'], $chunk['chunk_number'] );
 
-			if ( $this->files->is_listable( $row ) ) {
+			// A file under a family's old name (its slug changed since it was
+			// written) is stale even when its chunk is listed: the chunk now
+			// lives under the new name.
+			$current_name = $this->storage->get_file_name( $chunk ) === $name;
+
+			if ( $current_name && $this->files->is_listable( $row ) ) {
 				// The repository owns this rule because the root index reads
 				// the same two columns to decide what to list; a file behind
 				// a listed chunk must never be removed, so both sides have to
@@ -486,7 +491,7 @@ class OrphanCleaner {
 				continue;
 			}
 
-			$modified = $this->storage->modified_time( $chunk );
+			$modified = $this->storage->modified_time_by_name( $name );
 
 			if ( null === $modified || ( time() - $modified ) < self::MIN_FILE_AGE ) {
 				// Too fresh to distinguish from a rebuild in flight, or an
@@ -498,7 +503,7 @@ class OrphanCleaner {
 			++$removed;
 
 			if ( ! $dry_run ) {
-				$this->storage->delete( $chunk );
+				$this->storage->delete_by_name( $name );
 			}
 		}
 
