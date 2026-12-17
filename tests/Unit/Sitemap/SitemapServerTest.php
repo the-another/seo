@@ -11,6 +11,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use TheAnother\Plugin\SEO\Settings\Settings;
 use TheAnother\Plugin\SEO\Sitemap\SitemapFileRepository;
+use TheAnother\Plugin\SEO\Sitemap\SitemapFileWriter;
 use TheAnother\Plugin\SEO\Sitemap\SitemapServer;
 use TheAnother\Plugin\SEO\Sitemap\SitemapStorage;
 
@@ -35,6 +36,9 @@ class SitemapServerTest extends TestCase {
 		Functions\when( 'esc_url' )->returnArg();
 		Functions\when( 'wp_unslash' )->returnArg();
 		Functions\when( 'sanitize_text_field' )->returnArg();
+		// Anonymous visitors by default; the admin-preview tests log in.
+		Functions\when( 'is_user_logged_in' )->justReturn( false );
+		Functions\when( 'current_user_can' )->justReturn( false );
 
 		// The real predicate. The root index and orphan cleanup must agree on
 		// what "live" means — they used to state it separately and could drift
@@ -52,7 +56,7 @@ class SitemapServerTest extends TestCase {
 	}
 
 	protected function tearDown(): void {
-		unset( $_SERVER['HTTP_IF_MODIFIED_SINCE'] );
+		unset( $_SERVER['HTTP_IF_MODIFIED_SINCE'], $_GET['taseo_source'] );
 		Monkey\tearDown();
 		parent::tearDown();
 	}
@@ -650,5 +654,286 @@ class SitemapServerTest extends TestCase {
 		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( false );
 
 		$this->assertTrue( $this->server->filter_core_sitemaps( true ) );
+	}
+
+	/**
+	 * A server whose response headers are recorded instead of sent.
+	 *
+	 * @param SitemapFileWriter|null $writer Writer for the live render.
+	 * @return SitemapServer Recording server; read ->headers.
+	 */
+	private function recording_server( ?SitemapFileWriter $writer = null ): SitemapServer {
+		return new class( $this->files, $this->storage, $this->settings, $writer ) extends SitemapServer {
+			/** @var array<int, string> */
+			public array $headers = array();
+
+			protected function send_header( string $header ): void {
+				$this->headers[] = $header;
+			}
+		};
+	}
+
+	private function log_in_as_admin(): void {
+		Functions\when( 'is_user_logged_in' )->justReturn( true );
+		Functions\when( 'current_user_can' )->alias( fn( string $cap ): bool => 'manage_options' === $cap );
+	}
+
+	private function request_chunk( string $subtype = 'product', string $number = '3' ): void {
+		Functions\when( 'get_query_var' )->alias(
+			fn( string $var ): string => match ( $var ) {
+				'taseo_sitemap'         => 'chunk',
+				'taseo_sitemap_subtype' => $subtype,
+				'taseo_sitemap_chunk'   => $number,
+				default                 => '',
+			}
+		);
+		Functions\when( 'sanitize_key' )->alias( fn( string $v ): string => strtolower( $v ) );
+	}
+
+	public function test_admin_index_is_never_cached_and_reports_dirty_chunks(): void {
+		$this->log_in_as_admin();
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->files->shouldReceive( 'get_all_chunks' )->once()->andReturn( array() );
+		$this->files->shouldReceive( 'count_dirty' )->once()->andReturn( 12 );
+
+		Functions\when( 'get_query_var' )->alias( fn( string $var ): string => 'taseo_sitemap' === $var ? 'index' : '' );
+		Functions\expect( 'status_header' )->once()->with( 200 );
+		Monkey\Actions\expectDone( 'litespeed_control_set_nocache' )->once();
+
+		$server = $this->recording_server();
+
+		ob_start();
+		$server->maybe_serve( false );
+		ob_end_clean();
+
+		$this->assertContains( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private', $server->headers );
+		$this->assertContains( 'X-TASEO-Sitemap-Dirty-Chunks: 12', $server->headers );
+		$this->assertEmpty( preg_grep( '/^Cache-Control: public/', $server->headers ) );
+	}
+
+	public function test_anonymous_index_keeps_public_caching_and_no_preview_headers(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->files->shouldReceive( 'get_all_chunks' )->once()->andReturn( array() );
+		$this->files->shouldNotReceive( 'count_dirty' );
+
+		Functions\when( 'get_query_var' )->alias( fn( string $var ): string => 'taseo_sitemap' === $var ? 'index' : '' );
+		Functions\expect( 'status_header' )->once()->with( 200 );
+		Monkey\Actions\expectDone( 'litespeed_control_set_nocache' )->never();
+
+		$server = $this->recording_server();
+
+		ob_start();
+		$server->maybe_serve( false );
+		ob_end_clean();
+
+		$this->assertContains( 'Cache-Control: public, max-age=86400', $server->headers );
+		$this->assertEmpty( preg_grep( '/^X-TASEO-/', $server->headers ) );
+	}
+
+	public function test_admin_chunk_renders_live_from_the_database_and_skips_the_file(): void {
+		$this->log_in_as_admin();
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->request_chunk();
+
+		$row = array( 'id' => '9', 'link_count' => '400', 'generated_at' => '2026-07-03 09:00:00', 'is_dirty' => '1' );
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->once()->with( 'product', 3 )->andReturn( $row );
+
+		$writer = Mockery::mock( SitemapFileWriter::class );
+		$writer->shouldReceive( 'render_live' )->once()->with( $row )->andReturn( '<urlset>live</urlset>' );
+
+		$this->storage->shouldNotReceive( 'exists' );
+		$this->storage->shouldNotReceive( 'stream' );
+		$this->storage->shouldNotReceive( 'read' );
+
+		Functions\expect( 'status_header' )->once()->with( 200 );
+
+		$server = $this->recording_server( $writer );
+
+		ob_start();
+		$server->maybe_serve( false );
+		$output = ob_get_clean();
+
+		$this->assertSame( '<urlset>live</urlset>', $output );
+		$this->assertContains( 'X-TASEO-Sitemap-Source: live', $server->headers );
+		$this->assertContains( 'X-TASEO-Sitemap-Generated-At: 2026-07-03 09:00:00', $server->headers );
+		$this->assertContains( 'X-TASEO-Sitemap-Dirty: 1', $server->headers );
+		$this->assertContains( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private', $server->headers );
+	}
+
+	public function test_admin_chunk_live_render_passes_through_sitemap_xml_filter(): void {
+		$this->log_in_as_admin();
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->request_chunk();
+
+		$row = array( 'id' => '9', 'link_count' => '1', 'generated_at' => null, 'is_dirty' => '1' );
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn( $row );
+
+		$writer = Mockery::mock( SitemapFileWriter::class );
+		$writer->shouldReceive( 'render_live' )->andReturn( '<loc>https://example.com/a/</loc>' );
+
+		Functions\expect( 'status_header' )->once()->with( 200 );
+		Monkey\Filters\expectApplied( 'taseo_sitemap_xml' )
+			->once()
+			->andReturnUsing( static fn( string $xml ): string => str_replace( 'example.com', 'brand.test', $xml ) );
+
+		$server = $this->recording_server( $writer );
+
+		ob_start();
+		$server->maybe_serve( false );
+		$output = ob_get_clean();
+
+		$this->assertSame( '<loc>https://brand.test/a/</loc>', $output );
+		$this->assertContains( 'X-TASEO-Sitemap-Generated-At: none', $server->headers );
+	}
+
+	public function test_admin_chunk_is_never_answered_with_304(): void {
+		$this->log_in_as_admin();
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->request_chunk();
+		$_SERVER['HTTP_IF_MODIFIED_SINCE'] = 'Fri, 03 Jul 2026 09:00:00 GMT';
+
+		$row = array( 'id' => '9', 'link_count' => '400', 'generated_at' => '2026-07-03 09:00:00', 'is_dirty' => '0' );
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn( $row );
+
+		$writer = Mockery::mock( SitemapFileWriter::class );
+		$writer->shouldReceive( 'render_live' )->once()->andReturn( '<urlset/>' );
+
+		Functions\expect( 'status_header' )->once()->with( 200 );
+
+		$server = $this->recording_server( $writer );
+
+		ob_start();
+		$server->maybe_serve( false );
+		ob_end_clean();
+
+		$this->assertEmpty( preg_grep( '/^Last-Modified:/', $server->headers ) );
+	}
+
+	public function test_admin_can_ask_for_the_stored_file_uncached(): void {
+		$this->log_in_as_admin();
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->request_chunk();
+		$_GET['taseo_source'] = 'file';
+
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn(
+			array( 'id' => '9', 'link_count' => '400', 'generated_at' => '2026-07-03 09:00:00', 'is_dirty' => '1' )
+		);
+
+		$writer = Mockery::mock( SitemapFileWriter::class );
+		$writer->shouldNotReceive( 'render_live' );
+
+		$expected_chunk = array( 'object_subtype' => 'product', 'chunk_number' => 3 );
+		$this->storage->shouldReceive( 'exists' )->once()->with( $expected_chunk )->andReturn( true );
+		$this->storage->shouldReceive( 'stream' )->once()->andReturnUsing(
+			function () {
+				echo '<urlset>stored</urlset>';
+
+				return true;
+			}
+		);
+
+		Functions\expect( 'status_header' )->once()->with( 200 );
+
+		$server = $this->recording_server( $writer );
+
+		ob_start();
+		$server->maybe_serve( false );
+		$output = ob_get_clean();
+
+		$this->assertSame( '<urlset>stored</urlset>', $output );
+		$this->assertContains( 'X-TASEO-Sitemap-Source: file', $server->headers );
+		$this->assertContains( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private', $server->headers );
+	}
+
+	public function test_admin_live_render_of_a_tombstoned_chunk_is_410(): void {
+		$this->log_in_as_admin();
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->request_chunk();
+
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn(
+			array( 'id' => '9', 'link_count' => '0', 'generated_at' => null, 'is_dirty' => '0' )
+		);
+
+		$writer = Mockery::mock( SitemapFileWriter::class );
+		$writer->shouldReceive( 'render_live' )->once()->andReturn( null );
+
+		Functions\expect( 'status_header' )->once()->with( 410 );
+
+		$this->recording_server( $writer )->maybe_serve( false );
+	}
+
+	public function test_admin_live_render_with_no_renderable_members_is_404(): void {
+		$this->log_in_as_admin();
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->request_chunk();
+
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn(
+			array( 'id' => '9', 'link_count' => '3', 'generated_at' => null, 'is_dirty' => '1' )
+		);
+
+		$writer = Mockery::mock( SitemapFileWriter::class );
+		$writer->shouldReceive( 'render_live' )->once()->andReturn( null );
+
+		Functions\expect( 'status_header' )->once()->with( 404 );
+
+		$this->recording_server( $writer )->maybe_serve( false );
+	}
+
+	public function test_anonymous_chunk_never_renders_live_even_with_a_writer(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->request_chunk();
+
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn(
+			array( 'id' => '9', 'link_count' => '400', 'generated_at' => '2026-07-03 09:00:00', 'is_dirty' => '1' )
+		);
+
+		$writer = Mockery::mock( SitemapFileWriter::class );
+		$writer->shouldNotReceive( 'render_live' );
+
+		$this->storage->shouldReceive( 'exists' )->once()->andReturn( true );
+		$this->storage->shouldReceive( 'stream' )->once()->andReturn( true );
+
+		Functions\expect( 'status_header' )->once()->with( 200 );
+
+		$server = $this->recording_server( $writer );
+		$server->maybe_serve( false );
+
+		$this->assertContains( 'Cache-Control: public, max-age=86400', $server->headers );
+		$this->assertEmpty( preg_grep( '/^X-TASEO-/', $server->headers ) );
+	}
+
+	public function test_admin_preview_filter_can_grant_preview_to_a_non_admin(): void {
+		Functions\when( 'is_user_logged_in' )->justReturn( true );
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->files->shouldReceive( 'get_all_chunks' )->andReturn( array() );
+		$this->files->shouldReceive( 'count_dirty' )->once()->andReturn( 0 );
+
+		Functions\when( 'get_query_var' )->alias( fn( string $var ): string => 'taseo_sitemap' === $var ? 'index' : '' );
+		Functions\expect( 'status_header' )->once()->with( 200 );
+		Monkey\Filters\expectApplied( 'taseo_sitemap_admin_preview' )->once()->with( false )->andReturn( true );
+
+		$server = $this->recording_server();
+
+		ob_start();
+		$server->maybe_serve( false );
+		ob_end_clean();
+
+		$this->assertContains( 'X-TASEO-Sitemap-Dirty-Chunks: 0', $server->headers );
+	}
+
+	public function test_apache_rules_send_logged_in_requests_to_wordpress(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->storage->shouldReceive( 'is_stream_wrapped' )->andReturn( false );
+
+		Functions\when( 'wp_upload_dir' )->justReturn(
+			array( 'basedir' => '/var/www/wp-content/uploads', 'baseurl' => 'https://example.com/wp-content/uploads', 'error' => false )
+		);
+		Functions\when( 'wp_parse_url' )->alias( fn( string $url, int $component ) => parse_url( $url, $component ) );
+
+		$rules = $this->server->prepend_apache_static_rules( "# WP rules\n" );
+
+		$this->assertStringContainsString( 'RewriteCond %{HTTP_COOKIE} !wordpress_logged_in_ [NC]', $rules );
+		// The cookie condition belongs to the static-serve rule, so it must come before it.
+		$this->assertLessThan( strpos( $rules, 'RewriteRule ' ), strpos( $rules, '%{HTTP_COOKIE}' ) );
 	}
 }

@@ -60,27 +60,7 @@ class SitemapFileWriter {
 	 * @return bool True when the file was written and the dirty flag cleared.
 	 */
 	public function rebuild( array $chunk ): bool {
-		global $wpdb;
-
-		$indexables = IndexablesTable::get_table_name();
-
-		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$rows = $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT permalink, last_modified, sitemap_images FROM {$indexables} WHERE sitemap_file_id = %d AND is_indexable = 1 ORDER BY id ASC",
-				(int) $chunk['id']
-			),
-			ARRAY_A
-		);
-		// phpcs:enable
-
-		$rows = is_array( $rows ) ? $rows : array();
-
-		// Rows without a permalink render nothing — drop them up front so the
-		// file and the chunk's stamped last_modified agree on membership.
-		$rows = array_values(
-			array_filter( $rows, static fn( array $row ): bool => '' !== (string) ( $row['permalink'] ?? '' ) )
-		);
+		$rows = $this->get_member_rows( $chunk );
 
 		if ( array() === $rows ) {
 			// Nothing to render: never write an empty urlset (the Apache path
@@ -113,6 +93,60 @@ class SitemapFileWriter {
 		$this->files->update_after_rebuild( (int) $chunk['id'], $max_modified );
 
 		return true;
+	}
+
+	/**
+	 * Render one chunk's <urlset> live from current DB state, without writing
+	 * anything.
+	 *
+	 * The same query and rendering rebuild() uses, so the result is exactly
+	 * what the chunk's file will contain after its next sweep. Used by the
+	 * admin preview, which must show the real state of a chunk rather than a
+	 * file that may still be waiting for the sweep.
+	 *
+	 * @since 1.7.0
+	 *
+	 * @param array<string, mixed> $chunk Registry row.
+	 * @return string|null XML document, or null when the chunk has no
+	 *                     renderable member rows.
+	 */
+	public function render_live( array $chunk ): ?string {
+		$rows = $this->get_member_rows( $chunk );
+
+		return array() === $rows ? null : $this->render_urlset( $rows );
+	}
+
+	/**
+	 * The chunk's renderable member rows, in file order.
+	 *
+	 * Bounded to at most the chunk cap (<=1000) rows regardless of catalog
+	 * size. Rows without a permalink render nothing, so they are dropped up
+	 * front: the file and the chunk's stamped last_modified then agree on
+	 * membership.
+	 *
+	 * @param array<string, mixed> $chunk Registry row.
+	 * @return array<int, array<string, mixed>> Rows (permalink, last_modified, sitemap_images).
+	 */
+	private function get_member_rows( array $chunk ): array {
+		global $wpdb;
+
+		$indexables = IndexablesTable::get_table_name();
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT permalink, last_modified, sitemap_images FROM {$indexables} WHERE sitemap_file_id = %d AND is_indexable = 1 ORDER BY id ASC",
+				(int) $chunk['id']
+			),
+			ARRAY_A
+		);
+		// phpcs:enable
+
+		$rows = is_array( $rows ) ? $rows : array();
+
+		return array_values(
+			array_filter( $rows, static fn( array $row ): bool => '' !== (string) ( $row['permalink'] ?? '' ) )
+		);
 	}
 
 	/**

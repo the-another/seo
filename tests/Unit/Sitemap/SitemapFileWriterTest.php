@@ -266,4 +266,42 @@ class SitemapFileWriterTest extends TestCase {
 
 		return $captured;
 	}
+
+	public function test_render_live_renders_the_rebuild_query_without_writing(): void {
+		$chunk = array( 'id' => '7', 'object_subtype' => 'product', 'chunk_number' => '3' );
+
+		$this->wpdb->shouldReceive( 'prepare' )
+			->once()
+			->with( Mockery::on( fn( string $sql ): bool => str_contains( $sql, 'sitemap_file_id = %d' ) && str_contains( $sql, 'ORDER BY id ASC' ) ), 7 )
+			->andReturn( 'SQL' );
+		$this->wpdb->shouldReceive( 'get_results' )->once()->with( 'SQL', ARRAY_A )->andReturn(
+			array(
+				array( 'permalink' => 'https://example.com/product/widget/', 'last_modified' => '2026-07-02 10:00:00' ),
+				array( 'permalink' => '', 'last_modified' => '2026-07-01 00:00:00' ),
+			)
+		);
+
+		$this->storage->shouldNotReceive( 'write' );
+		$this->storage->shouldNotReceive( 'delete' );
+		$this->files->shouldNotReceive( 'update_after_rebuild' );
+		$this->files->shouldNotReceive( 'tombstone_chunk' );
+
+		$xml = $this->writer->render_live( $chunk );
+
+		$this->assertIsString( $xml );
+		$this->assertStringContainsString( '<loc>https://example.com/product/widget/</loc>', $xml );
+		$this->assertSame( 1, substr_count( $xml, '<url>' ) );
+	}
+
+	public function test_render_live_returns_null_for_a_chunk_without_renderable_members(): void {
+		$this->wpdb->shouldReceive( 'prepare' )->once()->andReturn( 'SQL' );
+		$this->wpdb->shouldReceive( 'get_results' )->once()->andReturn(
+			array( array( 'permalink' => '', 'last_modified' => null ) )
+		);
+
+		$this->storage->shouldNotReceive( 'write' );
+		$this->storage->shouldNotReceive( 'delete' );
+
+		$this->assertNull( $this->writer->render_live( array( 'id' => '7' ) ) );
+	}
 }
