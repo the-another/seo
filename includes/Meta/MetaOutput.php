@@ -29,11 +29,11 @@ class MetaOutput {
 	private const ROBOTS_DIRECTIVE = '/^(?:index|noindex|follow|nofollow|none|noarchive|nosnippet|noimageindex|notranslate|max-snippet:-?\d+|max-image-preview:(?:none|standard|large)|max-video-preview:-?\d+)$/';
 
 	/**
-	 * Canonical URL resolved for this request.
+	 * Canonical URLs resolved in this request, per context.
 	 *
-	 * @var string|null
+	 * @var array<string, string>
 	 */
-	private ?string $canonical = null;
+	private array $canonical = array();
 
 	/**
 	 * Constructor.
@@ -119,8 +119,12 @@ class MetaOutput {
 	 * @return string Canonical URL, '' for none.
 	 */
 	public function resolve_canonical( array $ctx ): string {
-		if ( null !== $this->canonical ) {
-			return $this->canonical;
+		// Keyed by the object, so a caller with another context never gets
+		// this page's answer.
+		$memo_key = ( $ctx['object_type'] ?? '' ) . ':' . ( $ctx['object_subtype'] ?? '' ) . ':' . ( $ctx['object_id'] ?? '' ) . ':' . ( $ctx['permalink'] ?? '' );
+
+		if ( isset( $this->canonical[ $memo_key ] ) ) {
+			return $this->canonical[ $memo_key ];
 		}
 
 		$base = ! empty( $ctx['row']['canonical_url'] ) ? (string) $ctx['row']['canonical_url'] : (string) $ctx['permalink'];
@@ -141,9 +145,9 @@ class MetaOutput {
 		 */
 		$filtered = apply_filters( 'taseo_canonical_url', $base, $ctx );
 
-		$this->canonical = is_string( $filtered ) && '' !== $filtered ? $filtered : $base;
+		$this->canonical[ $memo_key ] = is_string( $filtered ) && '' !== $filtered ? $filtered : $base;
 
-		return $this->canonical;
+		return $this->canonical[ $memo_key ];
 	}
 
 	/**
@@ -172,7 +176,11 @@ class MetaOutput {
 		// entry on any domain, but their links are.
 		if ( 'system_page' === ( $ctx['object_type'] ?? '' ) && 'search' === ( $ctx['object_subtype'] ?? '' ) ) {
 			$robots[] = 'noindex';
-			$robots[] = 'follow';
+
+			// An admin's nofollow on the search page wins; never print both.
+			if ( ! in_array( 'nofollow', $robots, true ) ) {
+				$robots[] = 'follow';
+			}
 		}
 
 		/**

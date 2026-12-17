@@ -552,6 +552,31 @@ class SettingsPage {
 	}
 
 	/**
+	 * A subtype plus every subtype that reads its settings.
+	 *
+	 * Turning a subtype's sitemap off or on must reach the subtypes split
+	 * from it, or their chunks stay listed while the switch says off.
+	 *
+	 * @since 1.10.0
+	 *
+	 * @param string $subtype Subtype the admin toggled.
+	 * @return array<int, string> It and its aliases.
+	 */
+	private function with_aliases( string $subtype ): array {
+		$all = array( $subtype );
+
+		foreach ( array_keys( $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() ) ) as $key ) {
+			$key = (string) $key;
+
+			if ( $key !== $subtype && $this->settings->settings_subtype( 'post', $key ) === $subtype ) {
+				$all[] = $key;
+			}
+		}
+
+		return $all;
+	}
+
+	/**
 	 * Drop subtypes whose settings come from another subtype.
 	 *
 	 * A subtype mapped through `taseo_settings_subtype` reads its parent's
@@ -1513,11 +1538,15 @@ class SettingsPage {
 			$now_disabled = $this->settings->get_disabled_sitemap_families();
 
 			foreach ( array_diff( $now_disabled, $previously_disabled ) as $family ) {
-				$this->sitemap_assignment->handle_family_disabled( $family );
+				foreach ( $this->with_aliases( (string) $family ) as $subtype ) {
+					$this->sitemap_assignment->handle_family_disabled( $subtype );
+				}
 			}
 
 			foreach ( array_diff( $previously_disabled, $now_disabled ) as $family ) {
-				$this->sitemap_assignment->handle_family_enabled( $family );
+				foreach ( $this->with_aliases( (string) $family ) as $subtype ) {
+					$this->sitemap_assignment->handle_family_enabled( $subtype );
+				}
 			}
 		}
 

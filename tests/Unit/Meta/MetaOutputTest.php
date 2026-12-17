@@ -233,6 +233,26 @@ class MetaOutputTest extends TestCase {
 		$this->assertSame( 1, $calls );
 	}
 
+	public function test_a_different_context_gets_its_own_canonical(): void {
+		Functions\when( 'apply_filters' )->alias( static fn( string $hook, $value ) => $value );
+		$first           = $this->product_context( null );
+		$second          = $this->product_context( null );
+		$second['object_id'] = 99;
+		$second['permalink'] = 'https://example.com/product/other/';
+
+		$this->assertSame( 'https://example.com/product/vintage-watch/', $this->output->resolve_canonical( $first ) );
+		$this->assertSame( 'https://example.com/product/other/', $this->output->resolve_canonical( $second ) );
+	}
+
+	public function test_a_nofollow_search_page_never_also_says_follow(): void {
+		$ctx                   = $this->product_context( array( 'robots_nofollow' => 1 ) );
+		$ctx['object_type']    = 'system_page';
+		$ctx['object_subtype'] = 'search';
+		$ctx['permalink']      = '';
+
+		$this->assertStringContainsString( '<meta name="robots" content="nofollow, noindex" />', $this->head_for( $ctx ) );
+	}
+
 	public function test_search_results_are_noindex_follow(): void {
 		$ctx                   = $this->product_context( null );
 		$ctx['object_type']    = 'system_page';
