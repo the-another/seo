@@ -163,6 +163,42 @@ test.describe( 'sitemap', () => {
 		}
 	} );
 
+	test( 'admins get an uncached live chunk; visitors get the cached file', async ( {
+		request,
+		playwright,
+		baseURL,
+	} ) => {
+		const index = await ( await request.get( '/sitemap.xml' ) ).text();
+		const loc = index.match( /<loc>([^<]+-sitemap-\d+\.xml)<\/loc>/ )?.[ 1 ];
+		expect( loc ).toBeTruthy();
+		const chunkPath = new URL( loc! ).pathname;
+
+		// `request` carries the admin session from the suite's storage state.
+		const adminRes = await request.get( chunkPath );
+		expect( adminRes.status() ).toBe( 200 );
+		expect( adminRes.headers()[ 'x-taseo-sitemap-source' ] ).toBe( 'live' );
+		expect( adminRes.headers()[ 'cache-control' ] ).toContain( 'no-store' );
+		expect( await adminRes.text() ).toContain( '<urlset' );
+
+		const fileRes = await request.get( `${ chunkPath }?taseo_source=file` );
+		expect( fileRes.status() ).toBe( 200 );
+		expect( fileRes.headers()[ 'x-taseo-sitemap-source' ] ).toBe( 'file' );
+		expect( fileRes.headers()[ 'cache-control' ] ).toContain( 'no-store' );
+
+		const visitor = await playwright.request.newContext( {
+			baseURL,
+			storageState: { cookies: [], origins: [] },
+		} );
+		try {
+			const visitorRes = await visitor.get( chunkPath );
+			expect( visitorRes.status() ).toBe( 200 );
+			expect( visitorRes.headers()[ 'x-taseo-sitemap-source' ] ).toBeUndefined();
+			expect( visitorRes.headers()[ 'cache-control' ] ).toContain( 'public' );
+		} finally {
+			await visitor.dispose();
+		}
+	} );
+
 	test( 'core wp-sitemap is disabled while the plugin serves its own', async ( {
 		request,
 	} ) => {

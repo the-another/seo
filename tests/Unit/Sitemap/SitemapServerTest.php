@@ -51,6 +51,7 @@ class SitemapServerTest extends TestCase {
 
 		$this->settings->shouldReceive( 'get_sitemap_cache_ttl' )->andReturn( 86400 )->byDefault();
 		$this->settings->shouldReceive( 'get_sitemap_cache_ttl_for' )->andReturn( 86400 )->byDefault();
+		$this->settings->shouldReceive( 'is_sitemap_family_enabled' )->andReturn( true )->byDefault();
 
 		$this->server = new SitemapServer( $this->files, $this->storage, $this->settings );
 	}
@@ -935,5 +936,29 @@ class SitemapServerTest extends TestCase {
 		$this->assertStringContainsString( 'RewriteCond %{HTTP_COOKIE} !wordpress_logged_in_ [NC]', $rules );
 		// The cookie condition belongs to the static-serve rule, so it must come before it.
 		$this->assertLessThan( strpos( $rules, 'RewriteRule ' ), strpos( $rules, '%{HTTP_COOKIE}' ) );
+	}
+
+	public function test_admin_preview_of_a_disabled_family_is_not_rendered_live(): void {
+		$this->log_in_as_admin();
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->settings->shouldReceive( 'is_sitemap_family_enabled' )->with( 'e2e_family' )->andReturn( false );
+		$this->request_chunk( 'e2e_family', '1' );
+
+		// Disabling suspends the chunk: generated_at cleared, members kept.
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn(
+			array( 'id' => '9', 'link_count' => '5', 'generated_at' => null, 'is_dirty' => '1' )
+		);
+
+		$writer = Mockery::mock( SitemapFileWriter::class );
+		$writer->shouldNotReceive( 'render_live' );
+
+		$this->storage->shouldReceive( 'exists' )->andReturn( false );
+
+		Functions\expect( 'status_header' )->once()->with( 404 );
+
+		$server = $this->recording_server( $writer );
+		$server->maybe_serve( false );
+
+		$this->assertContains( 'X-TASEO-Sitemap-Source: file', $server->headers );
 	}
 }

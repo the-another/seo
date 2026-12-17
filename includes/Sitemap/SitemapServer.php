@@ -271,9 +271,9 @@ class SitemapServer {
 		$ttl          = $this->settings->get_sitemap_cache_ttl_for( $subtype );
 
 		if ( $this->preview ) {
-			$this->send_preview_state_headers( $row );
+			$this->send_preview_state_headers( $subtype, $row );
 
-			if ( null !== $row && null !== $this->writer && ! $this->is_file_source_requested() ) {
+			if ( $this->is_live_render( $subtype, $row ) ) {
 				$this->serve_live_chunk( $row );
 
 				return;
@@ -371,11 +371,12 @@ class SitemapServer {
 	 *
 	 * @since 1.7.0
 	 *
-	 * @param array<string, mixed>|null $row Registry row, or null when the chunk is unknown.
+	 * @param string                    $subtype Chunk subtype.
+	 * @param array<string, mixed>|null $row     Registry row, or null when the chunk is unknown.
 	 * @return void
 	 */
-	private function send_preview_state_headers( ?array $row ): void {
-		$live = null !== $row && null !== $this->writer && ! $this->is_file_source_requested();
+	private function send_preview_state_headers( string $subtype, ?array $row ): void {
+		$live = $this->is_live_render( $subtype, $row );
 
 		$this->send_header( 'X-TASEO-Sitemap-Source: ' . ( $live ? 'live' : 'file' ) );
 
@@ -387,6 +388,26 @@ class SitemapServer {
 
 		$this->send_header( 'X-TASEO-Sitemap-Generated-At: ' . $generated_at );
 		$this->send_header( 'X-TASEO-Sitemap-Dirty: ' . ( empty( $row['is_dirty'] ) ? '0' : '1' ) );
+	}
+
+	/**
+	 * Whether an admin preview of this chunk renders live from the database.
+	 *
+	 * Not for an unknown chunk, not without a writer, not when the admin
+	 * asked for the stored file, and not for a disabled family: a disabled
+	 * family is not served to anyone, so the preview must not pretend it is.
+	 *
+	 * @since 1.7.0
+	 *
+	 * @param string                    $subtype Chunk subtype.
+	 * @param array<string, mixed>|null $row     Registry row.
+	 * @return bool True to render live.
+	 */
+	private function is_live_render( string $subtype, ?array $row ): bool {
+		return null !== $row
+			&& null !== $this->writer
+			&& ! $this->is_file_source_requested()
+			&& $this->settings->is_sitemap_family_enabled( $subtype );
 	}
 
 	/**
