@@ -177,9 +177,10 @@ class RescanCommandTest extends TestCase {
 		$this->command->__invoke( array(), array( 'wait' => false ) );
 	}
 
-	public function test_waits_on_the_hooks_of_the_started_chains_and_their_progress_only(): void {
-		// A terms chain was started; a posts chain the command did not start
-		// is also running and must count for nothing.
+	public function test_waits_on_both_backfill_hooks_but_reports_only_the_started_chains(): void {
+		// A terms chain was started; it may wait for a slot held by post
+		// chains, so both hooks are driven. The posts chain the command did
+		// not start must count for nothing in the figure.
 		$this->backfill->shouldReceive( 'dispatch' )->once()->andReturn( array( 'terms:category' => IndexableBackfill::DISPATCH_STARTED ) );
 		$this->backfill->shouldReceive( 'get_progress' )->andReturn(
 			self::progress(
@@ -192,7 +193,7 @@ class RescanCommandTest extends TestCase {
 
 		$this->waiter->shouldReceive( 'wait' )
 			->once()
-			->with( IndexableBackfill::GROUP, Mockery::type( 'callable' ), array( IndexableBackfill::TERMS_HOOK ) )
+			->with( IndexableBackfill::GROUP, Mockery::type( 'callable' ), array( IndexableBackfill::POSTS_HOOK, IndexableBackfill::TERMS_HOOK ) )
 			->andReturnUsing(
 				static function ( string $group, callable $progress ): void {
 					self::assertSame( 25, $progress() );
@@ -215,6 +216,18 @@ class RescanCommandTest extends TestCase {
 
 		$this->assertStringContainsString( 'warning: The queue drained at 60%', $output );
 		$this->assertStringNotContainsString( 'Rescan complete', $output );
+	}
+
+	public function test_a_started_chain_still_waiting_is_not_complete(): void {
+		$this->backfill->shouldReceive( 'dispatch' )->once()->andReturn( array( 'terms:category' => IndexableBackfill::DISPATCH_WAITING ) );
+		$waiting = self::progress( array( 'terms:category' => array( 0, null ) ) );
+		$waiting['chains']['terms:category']['state'] = 'waiting';
+		$this->backfill->shouldReceive( 'get_progress' )->andReturn( $waiting );
+		$this->waiter->shouldReceive( 'wait' )->once();
+
+		$this->command->__invoke( array(), array( 'wait' => true ) );
+
+		$this->assertStringContainsString( 'warning: The queue drained at 0%', implode( "\n", \WP_CLI::$lines ) );
 	}
 
 	public function test_a_chain_still_in_flight_never_reads_as_complete(): void {

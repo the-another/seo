@@ -113,6 +113,17 @@ class IndexableBackfillTest extends TestCase {
 				return true;
 			}
 		);
+		Functions\when( 'add_option' )->alias(
+			function ( string $name, $value ): bool {
+				if ( array_key_exists( $name, $this->options ) ) {
+					return false;
+				}
+
+				$this->options[ $name ] = $value;
+
+				return true;
+			}
+		);
 		Functions\when( 'delete_option' )->alias(
 			function ( string $name ): bool {
 				$existed = isset( $this->options[ $name ] );
@@ -403,14 +414,27 @@ class IndexableBackfillTest extends TestCase {
 		$this->assertSame( array(), $this->queries, 'A counted chain is never counted again.' );
 	}
 
-	public function test_a_partition_chain_limits_its_slice_by_terms(): void {
-		$this->in_flight( self::PRODUCT_ITEMS, array( 'partition' => self::product_partitions()[1] ) );
+	/**
+	 * A partition chain whose first batch is done: term IDs resolved.
+	 */
+	private function partition_in_flight( string $key, int $index, array $tt_ids, array $overrides = array() ): void {
+		$partition           = self::product_partitions()[ $index ];
+		$partition['tt_ids'] = $tt_ids;
+
+		$this->in_flight( $key, $overrides + array( 'partition' => $partition ) );
+	}
+
+	public function test_a_partition_chain_checks_its_terms_per_post_inside_an_id_window(): void {
+		$this->partition_in_flight( self::PRODUCT_ITEMS, 1, array( 41 ) );
 
 		$this->wpdb->shouldReceive( 'prepare' )
 			->once()
 			->with(
-				Mockery::on( static fn( string $sql ): bool => str_contains( $sql, 'AND ID IN (' ) && str_contains( $sql, 'tt.taxonomy = %s AND t.slug IN (%s)' ) ),
-				array( 0, 'product', 'product_type', 'aucteeno-ext-item', IndexableBackfill::BATCH_SIZE )
+				Mockery::on(
+					static fn( string $sql ): bool => str_contains( $sql, 'p.ID > %d AND p.ID <= %d' )
+						&& str_contains( $sql, 'AND EXISTS (SELECT /*+ NO_SEMIJOIN() */ 1 FROM wp_term_relationships tr WHERE tr.object_id = p.ID AND tr.term_taxonomy_id IN (%d))' )
+				),
+				array( 0, IndexableBackfill::PARTITION_WINDOW, 'product', 41, IndexableBackfill::BATCH_SIZE )
 			)
 			->andReturn( 'SQL' );
 		$this->wpdb->shouldReceive( 'get_col' )->once()->with( 'SQL' )->andReturn( array( '7', '9' ) );
@@ -418,17 +442,17 @@ class IndexableBackfillTest extends TestCase {
 
 		$this->backfill->process_batch( self::PRODUCT_ITEMS );
 
-		$this->assertNull( $this->state( self::PRODUCT_ITEMS ), 'A short slice finishes the chain.' );
+		$this->assertNull( $this->state( self::PRODUCT_ITEMS ), 'The window reached the last post, so the chain is done.' );
 	}
 
 	public function test_the_not_in_partition_selects_everything_else(): void {
-		$this->in_flight( 'posts:product@other', array( 'partition' => self::product_partitions()[2] ) );
+		$this->partition_in_flight( 'posts:product@other', 2, array( 41, 42 ) );
 
 		$this->wpdb->shouldReceive( 'prepare' )
 			->once()
 			->with(
-				Mockery::on( static fn( string $sql ): bool => str_contains( $sql, 'AND ID NOT IN (' ) && str_contains( $sql, 't.slug IN (%s,%s)' ) ),
-				array( 0, 'product', 'product_type', 'aucteeno-ext-auction', 'aucteeno-ext-item', IndexableBackfill::BATCH_SIZE )
+				Mockery::on( static fn( string $sql ): bool => str_contains( $sql, 'AND NOT EXISTS (SELECT /*+ NO_SEMIJOIN() */ 1' ) && str_contains( $sql, 'tr.term_taxonomy_id IN (%d,%d)' ) ),
+				array( 0, IndexableBackfill::PARTITION_WINDOW, 'product', 41, 42, IndexableBackfill::BATCH_SIZE )
 			)
 			->andReturn( 'SQL' );
 		$this->wpdb->shouldReceive( 'get_col' )->once()->andReturn( array() );
@@ -436,6 +460,59 @@ class IndexableBackfillTest extends TestCase {
 		$this->backfill->process_batch( 'posts:product@other' );
 
 		$this->assertNull( $this->state( 'posts:product@other' ) );
+	}
+
+	public function test_an_in_partition_whose_terms_do_not_exist_is_empty(): void {
+		$this->partition_in_flight( self::PRODUCT_ITEMS, 1, array() );
+		$this->wpdb->shouldNotReceive( 'get_col' );
+
+		$this->backfill->process_batch( self::PRODUCT_ITEMS );
+
+		$this->assertNull( $this->state( self::PRODUCT_ITEMS ) );
+	}
+
+	public function test_a_sparse_partition_walks_empty_windows_in_one_action(): void {
+		// Posts reach ID 100,000; the first two windows hold none of this
+		// partition, the third holds one. The chain moves past that window
+		// and stays in flight.
+		$this->partition_in_flight( self::PRODUCT_ITEMS, 1, array( 41 ), array( 'max_id' => 100000 ) );
+		$this->wpdb->shouldReceive( 'get_col' )->times( 3 )->andReturn( array(), array(), array( '60000' ) );
+		$this->sync->shouldReceive( 'sync_post' )->once()->with( 60000 );
+
+		$this->backfill->process_batch( self::PRODUCT_ITEMS );
+
+		$this->assertSame( 3 * IndexableBackfill::PARTITION_WINDOW, $this->state( self::PRODUCT_ITEMS )['last_id'] );
+		$this->assertSame( array( self::PRODUCT_ITEMS ), $this->enqueued_keys() );
+	}
+
+	public function test_a_partition_out_of_time_between_windows_keeps_its_position(): void {
+		$backfill = $this->backfill_with_clock( array( 0.0, 1.0, (float) IndexableBackfill::TIME_BUDGET ) );
+		$this->partition_in_flight( self::PRODUCT_ITEMS, 1, array( 41 ), array( 'max_id' => 100000 ) );
+		$this->wpdb->shouldReceive( 'get_col' )->once()->andReturn( array() );
+
+		$backfill->process_batch( self::PRODUCT_ITEMS );
+
+		$this->assertSame( IndexableBackfill::PARTITION_WINDOW, $this->state( self::PRODUCT_ITEMS )['last_id'] );
+		$this->assertSame( array( self::PRODUCT_ITEMS ), $this->enqueued_keys() );
+	}
+
+	public function test_a_partitions_first_batch_resolves_its_terms_counts_from_indexes_and_saves_at_once(): void {
+		$this->partition_in_flight( self::PRODUCT_ITEMS, 1, array() );
+		$state = $this->state( self::PRODUCT_ITEMS );
+		unset( $state['total'], $state['max_id'], $state['partition']['tt_ids'] );
+		$this->options[ IndexableBackfill::option_for( self::PRODUCT_ITEMS ) ] = $state;
+
+		$this->wpdb->shouldReceive( 'get_col' )->twice()->andReturn( array( '41' ), array_map( 'strval', range( 1, IndexableBackfill::BATCH_SIZE ) ) );
+		$this->sync->shouldReceive( 'sync_post' )->times( IndexableBackfill::BATCH_SIZE );
+
+		$this->backfill->process_batch( self::PRODUCT_ITEMS );
+
+		$saved = $this->state( self::PRODUCT_ITEMS );
+		$this->assertSame( array( 41 ), $saved['partition']['tt_ids'] );
+		$this->assertSame( 1000, $saved['total'] );
+		$this->assertSame( 10000, $saved['max_id'] );
+		$this->assertStringContainsString( 'FROM wp_term_relationships WHERE term_taxonomy_id IN', implode( "\n", $this->queries ) );
+		$this->assertStringNotContainsString( 'EXISTS', implode( "\n", $this->queries ), 'The count never joins per post.' );
 	}
 
 	public function test_terms_batch_syncs_term_ids_with_taxonomy_and_saves_the_last_one(): void {
@@ -675,6 +752,63 @@ class IndexableBackfillTest extends TestCase {
 
 		$this->assertFalse( $this->backfill->heal() );
 		$this->assertSame( array(), $this->enqueued );
+	}
+
+	public function test_keys_that_fold_to_the_same_name_get_distinct_options(): void {
+		$this->assertNotSame( IndexableBackfill::option_for( 'posts:product@variation' ), IndexableBackfill::option_for( 'posts:product_variation' ) );
+		$this->assertNotSame( IndexableBackfill::option_for( 'terms:aucteeno-location' ), IndexableBackfill::option_for( 'terms:aucteeno_location' ) );
+		$this->assertStringStartsWith( IndexableBackfill::CHAIN_OPTION_PREFIX . 'terms_aucteeno_location_', IndexableBackfill::option_for( 'terms:aucteeno-location' ) );
+	}
+
+	public function test_a_run_list_written_by_another_process_meanwhile_keeps_both_keys(): void {
+		// Another dispatch added a chain between our read and our swap: the
+		// swap misses, and the retry merges instead of dropping its key.
+		$this->in_flight( 'terms:category', array( 'started' => false ) );
+		$other = 'terms:aucteeno-location';
+		$first = true;
+
+		$this->wpdb->shouldReceive( 'query' )->andReturnUsing(
+			function ( array $prepared ) use ( &$first, $other ): int {
+				list( , $args ) = $prepared;
+				list( $replacement, $name, $expected ) = $args;
+
+				if ( IndexableBackfill::CHAINS_OPTION === $name && $first ) {
+					$first = false;
+					$this->in_flight( $other, array( 'started' => false ) ); // The other writer lands first.
+
+					return 0;
+				}
+
+				if ( serialize( $this->options[ $name ] ?? null ) !== $expected ) {
+					return 0;
+				}
+
+				$this->options[ $name ] = unserialize( $replacement );
+
+				return 1;
+			}
+		);
+		Filters\expectApplied( 'taseo_backfill_max_concurrent' )->andReturn( 0 );
+
+		$this->backfill->dispatch( 'full', false, array( 'post' ) );
+
+		$this->assertSame( array( 'terms:category', $other, 'posts:post' ), $this->options[ IndexableBackfill::CHAINS_OPTION ] );
+	}
+
+	public function test_chain_state_is_never_autoloaded(): void {
+		$autoload = array();
+		Functions\when( 'update_option' )->alias(
+			function ( string $name, $value, $load = null ) use ( &$autoload ): bool {
+				$this->options[ $name ] = $value;
+				$autoload[ $name ]      = $load;
+
+				return true;
+			}
+		);
+
+		$this->backfill->dispatch( 'full', false, array( 'post' ) );
+
+		$this->assertFalse( $autoload[ IndexableBackfill::option_for( 'posts:post' ) ] );
 	}
 
 	// ---------------------------------------------------------------------

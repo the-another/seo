@@ -128,6 +128,16 @@ class IndexableBackfill {
 	public const MAX_CONCURRENT = 3;
 
 	/**
+	 * Post IDs one partition query looks at. A partition query checks every
+	 * post of its type in the range against term_relationships, so the range
+	 * is bounded: a sparse partition (or the empty "other products" one) is
+	 * walked window by window instead of in one scan of the whole type.
+	 *
+	 * @var int
+	 */
+	public const PARTITION_WINDOW = 25000;
+
+	/**
 	 * Seconds one batch may spend syncing before it saves its position and
 	 * hands the rest to the next action. Well inside Action Scheduler's
 	 * 300-second failure window, so a slow batch is never marked failed.
@@ -358,7 +368,12 @@ class IndexableBackfill {
 	 * @return string
 	 */
 	public static function option_for( string $key ): string {
-		return self::CHAIN_OPTION_PREFIX . (string) preg_replace( '/[^a-z0-9_]+/', '_', strtolower( $key ) );
+		// The readable part folds ':', '@' and '-' to '_', so two keys can
+		// share it (posts:product@variation vs posts:product_variation); the
+		// hash keeps their options apart.
+		return self::CHAIN_OPTION_PREFIX
+			. substr( (string) preg_replace( '/[^a-z0-9_]+/', '_', strtolower( $key ) ), 0, 120 )
+			. '_' . substr( md5( $key ), 0, 8 );
 	}
 
 	// ---------------------------------------------------------------------
@@ -409,12 +424,12 @@ class IndexableBackfill {
 				// gave up on can be pushed on once the cause is fixed.
 				unset( $state['heal_position'], $state['heals'] );
 				$state['started'] = false;
-				update_option( self::option_for( $key ), $state );
+				update_option( self::option_for( $key ), $state, false );
 				$results[ $key ] = self::DISPATCH_RESUMED;
 				continue;
 			}
 
-			update_option( self::option_for( $key ), self::fresh_state( $chain, $mode, 0 ) );
+			update_option( self::option_for( $key ), self::fresh_state( $chain, $mode, 0 ), false );
 			$results[ $key ] = self::DISPATCH_STARTED;
 		}
 
@@ -464,15 +479,32 @@ class IndexableBackfill {
 	 * @return void
 	 */
 	private function add_to_run( array $keys ): void {
-		$run = array();
+		// Read-change-write with a compare-and-swap, retried: a dispatch and
+		// the deploy-time migration (or two dispatches) can run at once, and
+		// a plain write would drop the other's keys, orphaning their chains.
+		for ( $attempt = 0; $attempt < 5; $attempt++ ) {
+			wp_cache_delete( self::CHAINS_OPTION, 'options' );
+			$current = get_option( self::CHAINS_OPTION, false );
+			$run     = array();
 
-		foreach ( array_merge( $this->run_keys(), $keys ) as $key ) {
-			if ( ! in_array( $key, $run, true ) && null !== $this->get_state( $key ) ) {
-				$run[] = $key;
+			foreach ( array_merge( is_array( $current ) ? $current : array(), $keys ) as $key ) {
+				if ( is_string( $key ) && ! in_array( $key, $run, true ) && null !== $this->get_state( $key ) ) {
+					$run[] = $key;
+				}
+			}
+
+			if ( false === $current ) {
+				if ( add_option( self::CHAINS_OPTION, $run, '', false ) ) {
+					return;
+				}
+
+				continue;
+			}
+
+			if ( $run === $current || $this->swap_option( self::CHAINS_OPTION, $current, $run ) ) {
+				return;
 			}
 		}
-
-		update_option( self::CHAINS_OPTION, $run );
 	}
 
 	/**
@@ -548,9 +580,19 @@ class IndexableBackfill {
 	 * @return bool Whether this process made the change.
 	 */
 	private function claim( string $key, array $expected, array $replacement ): bool {
-		global $wpdb;
+		return $this->swap_option( self::option_for( $key ), $expected, $replacement );
+	}
 
-		$option = self::option_for( $key );
+	/**
+	 * Compare-and-swap one option row (see claim()).
+	 *
+	 * @param string $option      Option name.
+	 * @param mixed  $expected    Value the caller read.
+	 * @param mixed  $replacement Value to write.
+	 * @return bool Whether this process made the change.
+	 */
+	private function swap_option( string $option, $expected, $replacement ): bool {
+		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$changed = $wpdb->query(
@@ -562,8 +604,9 @@ class IndexableBackfill {
 			)
 		);
 
+		// These options are not autoloaded, so the per-option cache entry is
+		// the only copy to drop.
 		wp_cache_delete( $option, 'options' );
-		wp_cache_delete( 'alloptions', 'options' );
 
 		return 1 === (int) $changed;
 	}
@@ -606,7 +649,7 @@ class IndexableBackfill {
 
 			if ( null === $this->get_state( $key ) ) {
 				$position = self::SCOPE_POSTS === $chain['scope'] || $terms_phase ? $last_id : 0;
-				update_option( self::option_for( $key ), self::fresh_state( $chain, $mode, $position ) );
+				update_option( self::option_for( $key ), self::fresh_state( $chain, $mode, $position ), false );
 			}
 
 			$keys[] = $key;
@@ -729,17 +772,50 @@ class IndexableBackfill {
 
 		if ( ! isset( $state['total'] ) ) {
 			// Counted once, here in the worker rather than on the settings
-			// page: a partition's count joins terms over every post of its
-			// type. The ID ceiling turns the position into a percentage.
+			// page, from indexes only, and saved before any slice is read so
+			// a batch that dies later never repeats it. A partition's term
+			// IDs are resolved here too, once.
+			if ( isset( $state['partition'] ) && is_array( $state['partition'] ) ) {
+				$state['partition']['tt_ids'] = $this->term_taxonomy_ids( $state['partition'] );
+			}
+
 			$state['total']  = $this->count_chain( $state );
 			$state['max_id'] = $this->max_id( (string) $state['scope'] );
+			update_option( self::option_for( $key ), $state, false );
 		}
 
-		$started = ( $this->clock )();
-		$terms   = self::SCOPE_TERMS === $state['scope'];
-		$rows    = $terms
-			? $this->next_term_rows( (int) $state['last_id'], (string) $state['subject'] )
-			: $this->next_post_ids( (int) $state['last_id'], (string) $state['subject'], $state['partition'] ?? null );
+		$started   = ( $this->clock )();
+		$terms     = self::SCOPE_TERMS === $state['scope'];
+		$partition = ! $terms && isset( $state['partition'] ) && is_array( $state['partition'] ) ? $state['partition'] : null;
+		$window_to = null;
+
+		if ( $terms ) {
+			$rows = $this->next_term_rows( (int) $state['last_id'], (string) $state['subject'] );
+		} elseif ( null === $partition ) {
+			$rows = $this->next_post_ids( (int) $state['last_id'], (string) $state['subject'] );
+		} else {
+			// Walk windows until one has rows, the posts run out, or the
+			// budget does: an empty or sparse partition moves on in one
+			// action instead of finishing on its first empty window.
+			$ceiling   = max( (int) $state['max_id'], $this->max_id( self::SCOPE_POSTS ) );
+			$window_to = (int) $state['last_id'];
+			$rows      = array();
+
+			while ( array() === $rows && $window_to < $ceiling && ! $this->over_budget( $started ) ) {
+				$from      = $window_to;
+				$window_to = $from + self::PARTITION_WINDOW;
+				$rows      = $this->next_partition_ids( $from, $window_to, (string) $state['subject'], $partition );
+			}
+
+			if ( array() === $rows && $window_to < $ceiling ) {
+				// Out of time between windows: keep the position.
+				$state['last_id'] = $window_to;
+				update_option( self::option_for( $key ), $state, false );
+				$this->enqueue( $key );
+
+				return;
+			}
+		}
 
 		foreach ( $rows as $row ) {
 			if ( $terms ) {
@@ -754,7 +830,7 @@ class IndexableBackfill {
 				// Out of time: save the position reached and let the next
 				// action pick up the rest of this slice.
 				$state['last_id'] = $id;
-				update_option( self::option_for( $key ), $state );
+				update_option( self::option_for( $key ), $state, false );
 				$this->enqueue( $key );
 
 				return;
@@ -762,14 +838,30 @@ class IndexableBackfill {
 		}
 
 		if ( count( $rows ) < self::BATCH_SIZE ) {
-			$this->finish( $key, (string) $state['mode'] );
+			if ( null === $window_to ) {
+				$this->finish( $key, (string) $state['mode'] );
+
+				return;
+			}
+
+			// A partition window that held fewer rows than a batch is
+			// exhausted: carry on after it, unless it reached the last post.
+			if ( $window_to >= max( (int) $state['max_id'], $this->max_id( self::SCOPE_POSTS ) ) ) {
+				$this->finish( $key, (string) $state['mode'] );
+
+				return;
+			}
+
+			$state['last_id'] = $window_to;
+			update_option( self::option_for( $key ), $state, false );
+			$this->enqueue( $key );
 
 			return;
 		}
 
 		$last             = end( $rows );
 		$state['last_id'] = $terms ? (int) $last->term_id : (int) $last;
-		update_option( self::option_for( $key ), $state );
+		update_option( self::option_for( $key ), $state, false );
 		$this->enqueue( $key );
 	}
 
@@ -777,11 +869,10 @@ class IndexableBackfill {
 	 * End a chain, start the next waiting one, and complete a permalink
 	 * rebuild when this was its last chain.
 	 *
-	 * The other chains' states have to be read fresh. This request loaded the
-	 * autoloaded options when it started, possibly before another chain
-	 * finished on another worker; that stale copy could make the last two
-	 * chains wait for each other and the event would never fire. Chains end
-	 * rarely, so dropping the cached options here costs one reload. Two
+	 * The other chains' states have to be read fresh: this request may hold a
+	 * cached copy from before another chain finished on another worker, and
+	 * that stale copy could make the last two chains wait for each other so
+	 * the event would never fire. Their cache entries are dropped first. Two
 	 * chains finishing at the same instant may both fire the event; its
 	 * listeners mark files dirty, so twice is harmless.
 	 *
@@ -791,7 +882,6 @@ class IndexableBackfill {
 	 */
 	private function finish( string $key, string $mode ): void {
 		delete_option( self::option_for( $key ) );
-		wp_cache_delete( 'alloptions', 'options' );
 
 		$permalink_pending = false;
 
@@ -866,58 +956,111 @@ class IndexableBackfill {
 	}
 
 	/**
-	 * SQL limiting posts to a partition, and its placeholder values.
+	 * term_taxonomy_ids of a partition's terms.
 	 *
-	 * @param array<string, mixed>|null $partition Partition, or null for none.
-	 * @return array{0: string, 1: array<int, string>} SQL fragment and values.
+	 * @param array<string, mixed> $partition Partition.
+	 * @return array<int, int>
 	 */
-	private static function partition_sql( ?array $partition ): array {
+	private function term_taxonomy_ids( array $partition ): array {
 		global $wpdb;
-
-		if ( null === $partition ) {
-			return array( '', array() );
-		}
 
 		$terms        = array_map( 'strval', (array) $partition['terms'] );
 		$placeholders = implode( ',', array_fill( 0, count( $terms ), '%s' ) );
-		$operator     = 'NOT IN' === $partition['operator'] ? 'NOT IN' : 'IN';
 
-		return array(
-			" AND ID {$operator} (
-				SELECT tr.object_id FROM {$wpdb->term_relationships} tr
-				INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+		$ids = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT tt.term_taxonomy_id FROM {$wpdb->term_taxonomy} tt
 				INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id
-				WHERE tt.taxonomy = %s AND t.slug IN ({$placeholders})
-			)",
-			array_merge( array( (string) $partition['taxonomy'] ), $terms ),
+				WHERE tt.taxonomy = %s AND t.slug IN ({$placeholders})",
+				array_merge( array( (string) $partition['taxonomy'] ), $terms )
+			)
 		);
+		// phpcs:enable
+
+		return array_values( array_map( 'intval', is_array( $ids ) ? $ids : array() ) );
 	}
 
 	/**
-	 * Next slice of post IDs of a post type (and partition), by ID range.
+	 * Next slice of post IDs of a post type, by ID range.
 	 *
-	 * @param int                       $last_id   Last processed post ID.
-	 * @param string                    $post_type Post type.
-	 * @param array<string, mixed>|null $partition Partition, or null.
+	 * @param int    $last_id   Last processed post ID.
+	 * @param string $post_type Post type.
 	 * @return array<int, string> Post IDs.
 	 */
-	private function next_post_ids( int $last_id, string $post_type, ?array $partition ): array {
+	private function next_post_ids( int $last_id, string $post_type ): array {
 		global $wpdb;
 
 		if ( ! in_array( $post_type, $this->settings->get_enabled_post_types(), true ) ) {
 			return array(); // Disabled since the chain started: finish it.
 		}
 
-		list( $partition_sql, $partition_values ) = self::partition_sql( $partition );
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$ids = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT ID FROM {$wpdb->posts}
+				WHERE ID > %d AND post_type = %s AND post_status NOT IN ('auto-draft', 'inherit')
+				ORDER BY ID ASC
+				LIMIT %d",
+				$last_id,
+				$post_type,
+				self::BATCH_SIZE
+			)
+		);
+		// phpcs:enable
+
+		return is_array( $ids ) ? $ids : array();
+	}
+
+	/**
+	 * Post IDs of one partition within an ID window.
+	 *
+	 * The term check is a correlated EXISTS on term_relationships' primary
+	 * key (object_id, term_taxonomy_id), one index lookup per candidate post.
+	 * NO_SEMIJOIN keeps MySQL from turning it into a semi-join, which may
+	 * materialise every relationship of the terms (millions of rows) for each
+	 * batch; the window bounds how many posts one query looks at.
+	 *
+	 * @param int                  $after     Exclusive lower ID bound.
+	 * @param int                  $until     Inclusive upper ID bound.
+	 * @param string               $post_type Post type.
+	 * @param array<string, mixed> $partition Partition, with tt_ids resolved.
+	 * @return array<int, string> Post IDs.
+	 */
+	private function next_partition_ids( int $after, int $until, string $post_type, array $partition ): array {
+		global $wpdb;
+
+		if ( ! in_array( $post_type, $this->settings->get_enabled_post_types(), true ) ) {
+			return array();
+		}
+
+		$tt_ids = array_map( 'intval', (array) ( $partition['tt_ids'] ?? array() ) );
+		$not    = 'NOT IN' === $partition['operator'];
+
+		if ( array() === $tt_ids && ! $not ) {
+			return array(); // None of its terms exist: an IN partition is empty.
+		}
+
+		$term_sql    = '';
+		$term_values = array();
+
+		if ( array() !== $tt_ids ) {
+			$term_sql    = sprintf(
+				" AND %s (SELECT /*+ NO_SEMIJOIN() */ 1 FROM {$wpdb->term_relationships} tr WHERE tr.object_id = p.ID AND tr.term_taxonomy_id IN (%s))",
+				$not ? 'NOT EXISTS' : 'EXISTS',
+				implode( ',', array_fill( 0, count( $tt_ids ), '%d' ) )
+			);
+			$term_values = $tt_ids;
+		}
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
 		$ids = $wpdb->get_col(
 			$wpdb->prepare(
-				"SELECT ID FROM {$wpdb->posts}
-				WHERE ID > %d AND post_type = %s AND post_status NOT IN ('auto-draft', 'inherit'){$partition_sql}
-				ORDER BY ID ASC
+				"SELECT p.ID FROM {$wpdb->posts} p
+				WHERE p.ID > %d AND p.ID <= %d AND p.post_type = %s AND p.post_status NOT IN ('auto-draft', 'inherit'){$term_sql}
+				ORDER BY p.ID ASC
 				LIMIT %d",
-				array_merge( array( $last_id, $post_type ), $partition_values, array( self::BATCH_SIZE ) )
+				array_merge( array( $after, $until, $post_type ), $term_values, array( self::BATCH_SIZE ) )
 			)
 		);
 		// phpcs:enable
@@ -959,9 +1102,14 @@ class IndexableBackfill {
 	}
 
 	/**
-	 * Rows a chain covers.
+	 * Rows a chain covers, from indexes only.
 	 *
-	 * @param array<string, mixed> $state Chain state.
+	 * A partition is counted on term_relationships by term_taxonomy_id (an
+	 * IN partition), or as its post type minus those (a NOT IN one). Both
+	 * are estimates (relationships of other post types or excluded statuses
+	 * are not subtracted), which is all the progress figure needs.
+	 *
+	 * @param array<string, mixed> $state Chain state, with tt_ids resolved.
 	 * @return int
 	 */
 	private function count_chain( array $state ): int {
@@ -977,15 +1125,29 @@ class IndexableBackfill {
 			);
 		}
 
-		list( $partition_sql, $partition_values ) = self::partition_sql( $state['partition'] ?? null );
-
-		return (int) $wpdb->get_var(
+		$posts = (int) $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = %s AND post_status NOT IN ('auto-draft', 'inherit'){$partition_sql}",
-				array_merge( array( (string) $state['subject'] ), $partition_values )
+				"SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = %s",
+				(string) $state['subject']
+			)
+		);
+
+		$partition = isset( $state['partition'] ) && is_array( $state['partition'] ) ? $state['partition'] : null;
+
+		if ( null === $partition ) {
+			return $posts;
+		}
+
+		$tt_ids = array_map( 'intval', (array) ( $partition['tt_ids'] ?? array() ) );
+		$tagged = array() === $tt_ids ? 0 : (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT COUNT(*) FROM {$wpdb->term_relationships} WHERE term_taxonomy_id IN (" . implode( ',', array_fill( 0, count( $tt_ids ), '%d' ) ) . ')',
+				$tt_ids
 			)
 		);
 		// phpcs:enable
+
+		return 'NOT IN' === $partition['operator'] ? max( 0, $posts - $tagged ) : min( $posts, $tagged );
 	}
 
 	/**

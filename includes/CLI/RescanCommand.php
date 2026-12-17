@@ -194,12 +194,14 @@ class RescanCommand {
 			return;
 		}
 
-		// Only the hooks of the chains this command started (--type=terms
-		// must not drive a running posts chain), and only their progress.
+		// Both backfill hooks, whatever was started: a started chain may be
+		// waiting for a slot that only finishing other chains frees, so
+		// running just its own hook could stop before it ever ran. The
+		// figure and the verdict below cover only the chains started here.
 		$this->waiter->wait(
 			IndexableBackfill::GROUP,
 			fn(): int => $this->percentage_of( $started ),
-			array_values( array_unique( array_map( array( IndexableBackfill::class, 'hook_for' ), $started ) ) )
+			array( IndexableBackfill::POSTS_HOOK, IndexableBackfill::TERMS_HOOK )
 		);
 
 		// The queue going quiet is not the work finishing. A failed backfill
