@@ -170,6 +170,8 @@ test.describe( 'uninstall', () => {
 			'taseo_needs_backfill',
 			'taseo_needs_rewrite_flush',
 			'taseo_backfill_progress',
+			'taseo_backfill_progress_posts',
+			'taseo_backfill_progress_terms',
 			'taseo_verification_method_migrated',
 			'taseo_verification_migration_notice',
 		] ) {

@@ -16,10 +16,11 @@ use WP_CLI;
 /**
  * Class RescanCommand
  *
- * Dispatches the backfill chain that re-syncs every post and term. The work
- * itself is unchanged from the admin button; what this adds is a choice of
- * mode, resuming an interrupted chain, and the option to block until the
- * chain drains.
+ * Dispatches the backfill chains that re-sync every post and term. Posts and
+ * terms are separate chains (scopes) that run side by side; --type picks one
+ * or both. What this adds over the admin buttons is a choice of mode,
+ * resuming an interrupted chain, and the option to block until the chains
+ * drain.
  *
  * @since 1.1.0
  */
@@ -31,6 +32,17 @@ class RescanCommand {
 	 * @var array<int, string>
 	 */
 	private const MODES = array( 'full', 'permalink' );
+
+	/**
+	 * Accepted --type values and the scopes each dispatches.
+	 *
+	 * @var array<string, array<int, string>>
+	 */
+	private const TYPES = array(
+		'all'   => IndexableBackfill::SCOPES,
+		'posts' => array( IndexableBackfill::SCOPE_POSTS ),
+		'terms' => array( IndexableBackfill::SCOPE_TERMS ),
+	);
 
 	/**
 	 * Constructor.
@@ -63,8 +75,19 @@ class RescanCommand {
 	 *   - permalink
 	 * ---
 	 *
+	 * [--type=<type>]
+	 * : Which data type to re-index. Posts and terms are separate chains that
+	 * run side by side.
+	 * ---
+	 * default: all
+	 * options:
+	 *   - all
+	 *   - posts
+	 *   - terms
+	 * ---
+	 *
 	 * [--restart]
-	 * : Start from the first post even when an interrupted chain of the same
+	 * : Start from the first row even when an interrupted chain of the same
 	 * mode left a saved position. Without it, that chain resumes where it
 	 * stopped.
 	 *
@@ -75,6 +98,9 @@ class RescanCommand {
 	 *
 	 *     # Same work the "Rescan everything" button does.
 	 *     wp taseo rescan
+	 *
+	 *     # Only the terms (region hubs, auctioneer stores, ...).
+	 *     wp taseo rescan --type=terms
 	 *
 	 *     # Also fires taseo_permalinks_rebuilt on completion, which marks
 	 *     # every sitemap chunk dirty and re-triggers integrations listening
@@ -90,36 +116,51 @@ class RescanCommand {
 	 */
 	public function __invoke( array $args, array $assoc_args ): void { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- WP-CLI invokable signature.
 		$mode = isset( $assoc_args['mode'] ) ? (string) $assoc_args['mode'] : 'full';
+		$type = isset( $assoc_args['type'] ) ? (string) $assoc_args['type'] : 'all';
 
 		if ( ! in_array( $mode, self::MODES, true ) ) {
 			WP_CLI::error( sprintf( 'Unknown --mode "%s". Use full or permalink.', $mode ) );
+		}
+
+		if ( ! isset( self::TYPES[ $type ] ) ) {
+			WP_CLI::error( sprintf( 'Unknown --type "%s". Use all, posts or terms.', $type ) );
 		}
 
 		QueueWaiter::require_action_scheduler(
 			function_exists( 'as_has_scheduled_action' ) && function_exists( 'as_enqueue_async_action' )
 		);
 
-		if ( as_has_scheduled_action( IndexableBackfill::HOOK, null, IndexableBackfill::GROUP ) ) {
-			// dispatch() returns early in this case, so reporting a start
-			// would be a lie.
-			WP_CLI::warning( 'A backfill chain is already queued; nothing dispatched.' );
+		$restart = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'restart', false );
+		$results = $this->backfill->dispatch( $mode, ! $restart, self::TYPES[ $type ] );
+		$scopes  = $this->backfill->get_progress()['scopes'] ?? array();
+		$started = 0;
 
-			return;
+		foreach ( $results as $scope => $result ) {
+			if ( IndexableBackfill::DISPATCH_QUEUED === $result ) {
+				// dispatch() leaves a queued chain alone, so reporting a start
+				// would be a lie.
+				WP_CLI::warning( sprintf( 'The %s chain is already queued; not dispatched.', $scope ) );
+				continue;
+			}
+
+			++$started;
+
+			if ( IndexableBackfill::DISPATCH_RESUMED === $result ) {
+				WP_CLI::success(
+					sprintf(
+						'Rescan of %s resumed in %s mode at %d%%. Pass --restart to start over.',
+						$scope,
+						$mode,
+						(int) ( $scopes[ $scope ]['percentage'] ?? 0 )
+					)
+				);
+			} else {
+				WP_CLI::success( sprintf( 'Rescan of %s dispatched in %s mode.', $scope, $mode ) );
+			}
 		}
 
-		$restart = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'restart', false );
-		$result  = $this->backfill->dispatch( $mode, ! $restart );
-
-		if ( IndexableBackfill::DISPATCH_RESUMED === $result ) {
-			WP_CLI::success(
-				sprintf(
-					'Rescan resumed in %s mode at %d%%. Pass --restart to start over.',
-					$mode,
-					(int) $this->backfill->get_progress()['percentage']
-				)
-			);
-		} else {
-			WP_CLI::success( sprintf( 'Rescan dispatched in %s mode.', $mode ) );
+		if ( 0 === $started ) {
+			return;
 		}
 
 		// get_flag_value(), not isset(): --no-wait sets the key to false, and
@@ -134,7 +175,7 @@ class RescanCommand {
 		);
 
 		// The queue going quiet is not the work finishing. A failed backfill
-		// action ends the chain with progress short, and wait() returns as
+		// action ends a chain with progress short, and wait() returns as
 		// soon as nothing is due — so the only honest completion signal is
 		// the progress figure itself.
 		$percentage = (int) $this->backfill->get_progress()['percentage'];
@@ -142,7 +183,7 @@ class RescanCommand {
 		if ( $percentage < 100 ) {
 			WP_CLI::warning(
 				sprintf(
-					'The queue drained at %d%%: the chain stopped before finishing, most likely on a failed action. Check the Action Scheduler log and run again.',
+					'The queue drained at %d%%: a chain stopped before finishing, most likely on a failed action. Check the Action Scheduler log and run again.',
 					$percentage
 				)
 			);

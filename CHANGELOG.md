@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The rescan/backfill runs one chain per data type: `posts` (enabled post types) and `terms` (enabled taxonomies), side by side, each with its own hook (`taseo_backfill_posts`, `taseo_backfill_terms`), progress option, self-heal and progress figure. Before, one chain did every post and only then the terms, so on a large catalog the terms waited days. `taseo_permalinks_rebuilt` fires when the last permalink-mode scope finishes. A chain started by an earlier version keeps its position: in its posts phase it becomes a posts chain at that position plus a terms chain from the start; in its terms phase, a terms chain. ([#34](https://github.com/the-another/seo/issues/34))
+
+### Added
+
+- `wp taseo rescan --type=all|posts|terms` (default `all`), and "Rescan posts" / "Rescan terms" buttons next to "Rescan everything". The General tab shows progress per data type. ([#34](https://github.com/the-another/seo/issues/34))
+
 ## [1.7.0] - 2026-12-17
 
 ### Added

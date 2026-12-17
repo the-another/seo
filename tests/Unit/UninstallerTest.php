@@ -106,6 +106,8 @@ class UninstallerTest extends TestCase {
 		$this->assertSame(
 			array(
 				'taseo_backfill_progress',
+				'taseo_backfill_progress_posts',
+				'taseo_backfill_progress_terms',
 				'taseo_db_version',
 				'taseo_needs_backfill',
 				'taseo_needs_rewrite_flush',

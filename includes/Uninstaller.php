@@ -58,6 +58,8 @@ class Uninstaller {
 		Installer::NEEDS_BACKFILL_OPTION,
 		Installer::FLUSH_REWRITE_OPTION,
 		IndexableBackfill::PROGRESS_OPTION,
+		IndexableBackfill::POSTS_PROGRESS_OPTION,
+		IndexableBackfill::TERMS_PROGRESS_OPTION,
 		MethodMigration::VERSION_OPTION,
 		MethodMigration::NOTICE_OPTION,
 	);

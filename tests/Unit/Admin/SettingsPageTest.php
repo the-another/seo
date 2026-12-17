@@ -276,11 +276,42 @@ class SettingsPageTest extends TestCase {
 		Functions\expect( 'wp_safe_redirect' )->once();
 		Functions\expect( 'admin_url' )->once()->andReturn( 'https://example.com/wp-admin/options-general.php?page=taseo' );
 
-		$this->backfill->shouldReceive( 'dispatch' )->once()->with( 'full' );
+		$this->backfill->shouldReceive( 'dispatch' )->once()->with( 'full', false, IndexableBackfill::SCOPES );
 
 		$this->page->handle_rescan( false ); // false = don't exit (testability flag).
 
 		unset( $_POST['taseo_settings_nonce'] );
+	}
+
+	/**
+	 * The per-type buttons dispatch only that scope; an unknown type falls
+	 * back to both.
+	 */
+	public function test_handle_rescan_dispatches_only_the_requested_type(): void {
+		foreach (
+			array(
+				'terms'   => array( IndexableBackfill::SCOPE_TERMS ),
+				'posts'   => array( IndexableBackfill::SCOPE_POSTS ),
+				'bogus'   => IndexableBackfill::SCOPES,
+			) as $type => $scopes
+		) {
+			$_POST['taseo_settings_nonce'] = 'nonce';
+			$_GET['type']                  = $type;
+
+			Functions\when( 'wp_verify_nonce' )->justReturn( 1 );
+			Functions\when( 'current_user_can' )->justReturn( true );
+			Functions\when( 'sanitize_text_field' )->returnArg();
+			Functions\when( 'sanitize_key' )->returnArg();
+			Functions\when( 'wp_unslash' )->returnArg();
+			Functions\when( 'wp_safe_redirect' )->justReturn( true );
+			Functions\when( 'admin_url' )->justReturn( 'https://example.com/wp-admin/options-general.php?page=taseo' );
+
+			$this->backfill->shouldReceive( 'dispatch' )->once()->with( 'full', false, $scopes );
+
+			$this->page->handle_rescan( false );
+		}
+
+		unset( $_POST['taseo_settings_nonce'], $_GET['type'] );
 	}
 
 	public function test_handle_rescan_bails_without_capability(): void {
@@ -549,6 +580,67 @@ class SettingsPageTest extends TestCase {
 		unset( $_GET['tab'] );
 
 		return $html;
+	}
+
+	/**
+	 * Render the general tab through render_page(), as the admin screen does.
+	 *
+	 * @param array<string, mixed> $progress What get_progress() returns.
+	 * @return string Rendered HTML.
+	 */
+	private function render_general_html( array $progress ): string {
+		$this->stub_render_functions();
+		Functions\when( 'wp_nonce_url' )->returnArg();
+		Functions\when( 'add_query_arg' )->alias(
+			static fn( string $key, string $value, string $url ): string => $url . '&' . $key . '=' . $value
+		);
+		Functions\when( 'number_format_i18n' )->alias( static fn( $number ): string => number_format( (float) $number ) );
+		$this->settings->shouldReceive( 'get_separator' )->andReturn( '-' );
+		$this->backfill->shouldReceive( 'get_progress' )->andReturn( $progress );
+
+		ob_start();
+		$this->page->render_page();
+
+		return (string) ob_get_clean();
+	}
+
+	/**
+	 * Each chain in flight gets its own line, and each type its own button.
+	 */
+	public function test_general_tab_shows_progress_and_a_button_per_type(): void {
+		$html = $this->render_general_html(
+			array(
+				'phase'      => 'posts+terms',
+				'total'      => 3600000,
+				'processed'  => 504000,
+				'percentage' => 14.0,
+				'scopes'     => array(
+					'posts' => array( 'mode' => 'permalink', 'total' => 3590000, 'processed' => 504000, 'percentage' => 14.04 ),
+					'terms' => array( 'mode' => 'permalink', 'total' => 10000, 'processed' => 2500, 'percentage' => 25.0 ),
+				),
+			)
+		);
+
+		$this->assertStringContainsString( '<strong>Posts</strong> — 14.04% (504,000 / 3,590,000)', $html );
+		$this->assertStringContainsString( '<strong>Terms</strong> — 25% (2,500 / 10,000)', $html );
+		$this->assertStringContainsString( 'action=taseo_rescan&type=all', $html );
+		$this->assertStringContainsString( 'action=taseo_rescan&type=posts', $html );
+		$this->assertStringContainsString( 'action=taseo_rescan&type=terms', $html );
+		$this->assertStringContainsString( 'Rescan everything', $html );
+		$this->assertStringContainsString( 'Rescan posts', $html );
+		$this->assertStringContainsString( 'Rescan terms', $html );
+	}
+
+	/**
+	 * Nothing in flight reads as up to date.
+	 */
+	public function test_general_tab_is_up_to_date_when_nothing_runs(): void {
+		$html = $this->render_general_html(
+			array( 'phase' => 'idle', 'total' => 0, 'processed' => 0, 'percentage' => 100.0, 'scopes' => array() )
+		);
+
+		$this->assertStringContainsString( '<strong>Up to date</strong>', $html );
+		$this->assertStringNotContainsString( '<strong>Posts</strong>', $html );
 	}
 
 	/**
