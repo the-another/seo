@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-17
+
 ### Changed
 
 - The rescan/backfill runs one chain per subject: each enabled post type (`posts:<type>`) and each enabled taxonomy (`terms:<taxonomy>`), each with its own saved position, self-heal and progress. Before, one chain did every post and only then the terms, so on a large catalog the terms waited days. Up to 3 chains run at once (filter `taseo_backfill_max_concurrent`); the others wait and start as chains finish, so the backfill never holds every Action Scheduler worker. Starting and healing a chain is claimed with a compare-and-swap on its state option, so two workers can never run the same chain twice. `taseo_permalinks_rebuilt` fires when the last permalink-mode chain finishes. A chain started by an earlier version keeps its position: in its posts phase every post chain continues from it (post IDs share one sequence) and every term chain starts now; in its terms phase the term chains continue from it. Progress is estimated from each chain's position against a total counted once in its first batch, so the settings page no longer counts rows. ([#34](https://github.com/the-another/seo/issues/34))
@@ -186,7 +188,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Breadcrumbs block.
 - Chunked static XML sitemaps.
 
-[Unreleased]: https://github.com/the-another/seo/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/the-another/seo/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/the-another/seo/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/the-another/seo/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/the-another/seo/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/the-another/seo/compare/v1.5.0...v1.6.0
