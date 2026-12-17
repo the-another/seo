@@ -19,6 +19,8 @@ class SitemapStorageTest extends TestCase {
 		Monkey\setUp();
 
 		Monkey\Functions\when( 'trailingslashit' )->alias( fn( string $s ): string => rtrim( $s, '/' ) . '/' );
+		Monkey\Functions\when( 'get_post_types' )->justReturn( array( 'post' => 'post', 'product' => 'product' ) );
+		Monkey\Functions\when( 'get_taxonomies' )->justReturn( array( 'category' => 'category' ) );
 	}
 
 	protected function tearDown(): void {
@@ -340,6 +342,7 @@ class SitemapStorageTest extends TestCase {
 				'page'         => 'Bad Slug!',      // outside [a-z0-9_-].
 				'post'         => 'product',        // another mapped subtype's own key.
 				'product'      => 'goods',
+				'auction_x'    => 'category',       // a registered taxonomy's name.
 				'category'     => 'category',       // unchanged: not a rename.
 				'tag'          => 7,                // not a string.
 			)

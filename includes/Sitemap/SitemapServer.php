@@ -66,6 +66,15 @@ class SitemapServer {
 	public const PREVIEW_SOURCE_ARG = 'taseo_source';
 
 	/**
+	 * Cache lifetime, in seconds, of a chunk rendered live because its file
+	 * is missing.
+	 *
+	 * @since 1.9.0
+	 * @var int
+	 */
+	public const LIVE_FALLBACK_TTL = 300;
+
+	/**
 	 * Whether the request being served is an admin preview.
 	 *
 	 * Set once per request by maybe_serve(). An admin preview is never cached
@@ -258,15 +267,19 @@ class SitemapServer {
 		if ( $this->storage->is_retired_name( $name ) ) {
 			// A renamed family's old file name: send crawlers to the new one
 			// for good, so they swap the URL instead of losing the chunk.
+			//
+			// Relative on purpose: the same install answers on several brand
+			// domains, and an absolute home_url() would send a brand's
+			// crawler to the main domain's file. The path keeps the site's
+			// home path, so a subdirectory install still lands right.
+			$home_path = (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH );
 			$this->send_cache_control( $this->settings->get_sitemap_cache_ttl() );
 			status_header( 301 );
 			$this->send_header(
-				'Location: ' . home_url(
-					'/' . $this->storage->get_file_name(
-						array(
-							'object_subtype' => $name,
-							'chunk_number'   => $number,
-						)
+				'Location: ' . trailingslashit( '' === $home_path ? '/' : $home_path ) . $this->storage->get_file_name(
+					array(
+						'object_subtype' => $name,
+						'chunk_number'   => $number,
 					)
 				)
 			);
@@ -351,7 +364,10 @@ class SitemapServer {
 			return;
 		}
 
-		if ( null !== $generated_at && null !== $this->writer && $this->settings->is_sitemap_family_enabled( $subtype ) ) {
+		if ( null !== $generated_at
+			&& null !== $this->writer
+			&& ! ( $this->preview && $this->is_file_source_requested() )
+			&& $this->settings->is_sitemap_family_enabled( $subtype ) ) {
 			// Listed in the index but its file is not there, most often
 			// because the family was renamed and the sweep has not rewritten
 			// it under the new name yet. Render it from the database rather
@@ -359,10 +375,12 @@ class SitemapServer {
 			$xml = $this->writer->render_live( $row );
 
 			if ( null !== $xml ) {
+				// A short lifetime: this stands in for a file the sweep will
+				// write within minutes, and each render is a database query.
 				status_header( 200 );
 				$this->send_xml_headers();
 				$this->send_last_modified( $generated_at );
-				$this->send_cache_control( $ttl );
+				$this->send_cache_control( min( $ttl, self::LIVE_FALLBACK_TTL ) );
 				echo $this->filter_xml( $xml ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML document; every value escaped during rendering.
 
 				return;

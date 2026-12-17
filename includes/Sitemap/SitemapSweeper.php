@@ -173,8 +173,8 @@ class SitemapSweeper {
 	 * so a renamed family's files still carry the old name until rewritten.
 	 * Every subtype whose slug differs from the map the files were last
 	 * written under is marked dirty; this sweep and the next write them under
-	 * the new name. The server renders such a chunk live meanwhile, and the
-	 * orphan cleaner removes the old-named files.
+	 * the new name, and its old-named files are deleted at once. The server
+	 * renders such a chunk live meanwhile.
 	 *
 	 * @since 1.9.0
 	 * @return void
@@ -189,8 +189,20 @@ class SitemapSweeper {
 		}
 
 		foreach ( array_unique( array_merge( array_keys( $current ), array_keys( $applied ) ) ) as $subtype ) {
-			if ( ( $current[ $subtype ] ?? $subtype ) !== ( $applied[ $subtype ] ?? $subtype ) ) {
-				$this->files->mark_subtype_dirty( (string) $subtype );
+			$subtype  = (string) $subtype;
+			$old_slug = (string) ( $applied[ $subtype ] ?? $subtype );
+
+			if ( ( $current[ $subtype ] ?? $subtype ) === $old_slug ) {
+				continue;
+			}
+
+			$this->files->mark_subtype_dirty( $subtype );
+
+			// Remove the files under the old name now. Where a static-serve
+			// rule answers from disk, a file left behind would go on being
+			// served (stale) in place of the redirect to its new name.
+			foreach ( $this->files->get_chunks_for_subtype( $subtype ) as $chunk ) {
+				$this->storage->delete_by_name( SitemapStorage::file_name_for( $old_slug, (int) $chunk['chunk_number'] ) );
 			}
 		}
 

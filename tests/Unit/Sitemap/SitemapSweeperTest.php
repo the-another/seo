@@ -215,6 +215,12 @@ class SitemapSweeperTest extends TestCase {
 		Functions\when( 'get_option' )->justReturn( array( 'vendor_store' => 'vendor', 'page' => 'pages' ) );
 		$this->files->shouldReceive( 'mark_subtype_dirty' )->once()->with( 'vendor_store' );
 		$this->files->shouldReceive( 'mark_subtype_dirty' )->once()->with( 'page' );
+		$this->files->shouldReceive( 'get_chunks_for_subtype' )->with( 'vendor_store' )->andReturn( array( array( 'chunk_number' => 1 ), array( 'chunk_number' => 2 ) ) );
+		$this->files->shouldReceive( 'get_chunks_for_subtype' )->with( 'page' )->andReturn( array( array( 'chunk_number' => 1 ) ) );
+		// The files under the names they were written with go at once.
+		$this->storage->shouldReceive( 'delete_by_name' )->once()->with( 'vendor-sitemap-1.xml' );
+		$this->storage->shouldReceive( 'delete_by_name' )->once()->with( 'vendor-sitemap-2.xml' );
+		$this->storage->shouldReceive( 'delete_by_name' )->once()->with( 'pages-sitemap-1.xml' );
 		Functions\expect( 'update_option' )->once()->with( SitemapSweeper::SLUGS_OPTION, array( 'vendor_store' => 'auctioneer' ), false );
 
 		$this->sweeper->apply_slug_changes();

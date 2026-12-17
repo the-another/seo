@@ -71,8 +71,10 @@ class SitemapStorage {
 	 * public name without renaming the key its rows, settings and filters
 	 * use: the key stays internal, only file names and URLs change. Entries
 	 * are dropped one by one when invalid: a slug outside `[a-z0-9_-]`, one
-	 * already given to another subtype, or one that is another mapped
-	 * subtype's own key (the two names would collide).
+	 * already given to another subtype, one that is another mapped subtype's
+	 * own key, or a registered post type or taxonomy name (the names would
+	 * collide). Family and custom-page keys of other plugins are not known
+	 * here: a provider must not map onto one of those.
 	 *
 	 * @since 1.9.0
 	 * @return array<string, string> Subtype key => public slug, only those that differ.
@@ -89,15 +91,19 @@ class SitemapStorage {
 		$raw   = apply_filters( 'taseo_sitemap_slugs', array() );
 		$slugs = array();
 
-		if ( ! is_array( $raw ) ) {
+		if ( ! is_array( $raw ) || array() === $raw ) {
 			return $slugs;
 		}
+
+		// A slug that is a registered post type or taxonomy would share that
+		// subtype's file names and hide its chunks.
+		$taken = array_merge( array_keys( get_post_types() ), array_keys( get_taxonomies() ) );
 
 		foreach ( $raw as $subtype => $slug ) {
 			$subtype = (string) $subtype;
 			$slug    = is_string( $slug ) ? $slug : '';
 
-			if ( '' === $subtype || $slug === $subtype || 1 !== preg_match( '/^[a-z0-9_-]+$/', $slug ) ) {
+			if ( '' === $subtype || $slug === $subtype || 1 !== preg_match( '/^[a-z0-9_-]+$/', $slug ) || in_array( $slug, $taken, true ) ) {
 				continue;
 			}
 
@@ -157,7 +163,20 @@ class SitemapStorage {
 	 * @return string File name.
 	 */
 	public function get_file_name( array $chunk ): string {
-		return sprintf( '%s-sitemap-%d.xml', $this->get_slug( (string) $chunk['object_subtype'] ), (int) $chunk['chunk_number'] );
+		return self::file_name_for( $this->get_slug( (string) $chunk['object_subtype'] ), (int) $chunk['chunk_number'] );
+	}
+
+	/**
+	 * File name for a slug and chunk number, whatever the slug map says: for
+	 * a file under a name no longer current (a renamed family's old files).
+	 *
+	 * @since 1.9.0
+	 * @param string $slug   Public slug.
+	 * @param int    $number Chunk number.
+	 * @return string File name.
+	 */
+	public static function file_name_for( string $slug, int $number ): string {
+		return sprintf( '%s-sitemap-%d.xml', $slug, $number );
 	}
 
 	/**

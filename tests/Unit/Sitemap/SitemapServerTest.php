@@ -971,6 +971,8 @@ class SitemapServerTest extends TestCase {
 	// ---------------------------------------------------------------------
 
 	public function test_an_old_family_name_redirects_permanently_to_the_new_file(): void {
+		Functions\when( 'wp_parse_url' )->alias( fn( string $url, int $component ) => parse_url( $url, $component ) );
+		Functions\when( 'trailingslashit' )->alias( fn( string $s ): string => rtrim( $s, '/' ) . '/' );
 		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
 		$this->settings->shouldReceive( 'get_sitemap_cache_ttl' )->andReturn( 86400 );
 		$this->request_chunk( 'vendor_store', '2' );
@@ -984,7 +986,8 @@ class SitemapServerTest extends TestCase {
 		$server = $this->recording_server();
 		$server->maybe_serve( false );
 
-		$this->assertContains( 'Location: https://example.com/auctioneer-sitemap-2.xml', $server->headers );
+		// Relative, so a brand domain's crawler stays on its own host.
+		$this->assertContains( 'Location: /auctioneer-sitemap-2.xml', $server->headers );
 	}
 
 	public function test_a_new_family_name_serves_the_chunk_of_its_subtype(): void {
@@ -1026,7 +1029,8 @@ class SitemapServerTest extends TestCase {
 		$output = ob_get_clean();
 
 		$this->assertSame( '<urlset>live</urlset>', $output );
-		$this->assertContains( 'Cache-Control: public, max-age=86400', $server->headers );
+		// Capped: a stand-in for a file the sweep writes within minutes.
+		$this->assertContains( 'Cache-Control: public, max-age=' . SitemapServer::LIVE_FALLBACK_TTL, $server->headers );
 	}
 
 	public function test_a_missing_file_of_a_disabled_family_is_still_404(): void {
@@ -1043,5 +1047,43 @@ class SitemapServerTest extends TestCase {
 		Functions\expect( 'status_header' )->once()->with( 404 );
 
 		$this->recording_server( $writer )->maybe_serve( false );
+	}
+
+	public function test_an_admin_asking_for_the_file_never_gets_the_live_fallback(): void {
+		$this->log_in_as_admin();
+		$_GET['taseo_source'] = 'file';
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->settings->shouldReceive( 'get_sitemap_cache_ttl_for' )->andReturn( 86400 );
+		$this->settings->shouldReceive( 'is_sitemap_family_enabled' )->andReturn( true );
+		Functions\when( 'wp_unslash' )->returnArg();
+		$this->request_chunk();
+
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn( array( 'id' => '3', 'link_count' => '412', 'generated_at' => '2026-12-17 10:00:00', 'is_dirty' => '0' ) );
+		$this->storage->shouldReceive( 'exists' )->andReturn( false );
+		$writer = Mockery::mock( SitemapFileWriter::class );
+		$writer->shouldNotReceive( 'render_live' );
+
+		Functions\expect( 'status_header' )->once()->with( 404 );
+
+		$this->recording_server( $writer )->maybe_serve( false );
+
+		unset( $_GET['taseo_source'] );
+	}
+
+	public function test_the_redirect_keeps_a_subdirectory_homes_path(): void {
+		Functions\when( 'home_url' )->alias( fn( string $path = '' ): string => 'https://example.com/shop' . $path );
+		Functions\when( 'wp_parse_url' )->alias( fn( string $url, int $component ) => parse_url( $url, $component ) );
+		Functions\when( 'trailingslashit' )->alias( fn( string $s ): string => rtrim( $s, '/' ) . '/' );
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->settings->shouldReceive( 'get_sitemap_cache_ttl' )->andReturn( 86400 );
+		$this->request_chunk( 'vendor_store', '1' );
+		$this->storage->shouldReceive( 'is_retired_name' )->andReturn( true );
+		$this->storage->shouldReceive( 'get_file_name' )->andReturn( 'auctioneer-sitemap-1.xml' );
+		Functions\expect( 'status_header' )->once()->with( 301 );
+
+		$server = $this->recording_server();
+		$server->maybe_serve( false );
+
+		$this->assertContains( 'Location: /shop/auctioneer-sitemap-1.xml', $server->headers );
 	}
 }
