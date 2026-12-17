@@ -43,12 +43,23 @@ use TheAnother\Plugin\SEO\Verification\MethodMigration;
 class Uninstaller {
 
 	/**
-	 * Every option the plugin writes, except the two schema-version options
-	 * each table class owns and deletes in its own drop_table().
+	 * Prefixes of options written per item (one per backfill chain), deleted
+	 * by a LIKE match.
 	 *
 	 * UninstallerTest scans includes/ for option constants and fails when one
-	 * is missing from here, so a new option cannot quietly start surviving
-	 * deletion.
+	 * is in neither this list nor OPTIONS, so a new option cannot quietly
+	 * start surviving deletion.
+	 *
+	 * @since 1.8.0
+	 * @var array<int, string>
+	 */
+	public const OPTION_PREFIXES = array(
+		IndexableBackfill::CHAIN_OPTION_PREFIX,
+	);
+
+	/**
+	 * Every option the plugin writes, except the two schema-version options
+	 * each table class owns and the per-chain options under OPTION_PREFIXES.
 	 *
 	 * @since 1.4.0
 	 * @var array<int, string>
@@ -58,8 +69,7 @@ class Uninstaller {
 		Installer::NEEDS_BACKFILL_OPTION,
 		Installer::FLUSH_REWRITE_OPTION,
 		IndexableBackfill::PROGRESS_OPTION,
-		IndexableBackfill::POSTS_PROGRESS_OPTION,
-		IndexableBackfill::TERMS_PROGRESS_OPTION,
+		IndexableBackfill::CHAINS_OPTION,
 		MethodMigration::VERSION_OPTION,
 		MethodMigration::NOTICE_OPTION,
 	);
@@ -131,5 +141,28 @@ class Uninstaller {
 		foreach ( self::OPTIONS as $option ) {
 			delete_option( $option );
 		}
+
+		self::delete_options_with_prefixes();
+	}
+
+	/**
+	 * Delete every option under OPTION_PREFIXES (one per backfill chain).
+	 *
+	 * @return void
+	 */
+	private static function delete_options_with_prefixes(): void {
+		global $wpdb;
+
+		foreach ( self::OPTION_PREFIXES as $prefix ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->query(
+				$wpdb->prepare(
+					"DELETE FROM {$wpdb->options} WHERE option_name LIKE %s",
+					$wpdb->esc_like( $prefix ) . '%'
+				)
+			);
+		}
+
+		wp_cache_delete( 'alloptions', 'options' );
 	}
 }

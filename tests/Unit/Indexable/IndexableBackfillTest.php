@@ -5,6 +5,7 @@ namespace TheAnother\Plugin\SEO\Tests\Indexable;
 
 use Brain\Monkey;
 use Brain\Monkey\Actions;
+use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
 use Mockery;
 use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
@@ -17,15 +18,18 @@ use TheAnother\Plugin\SEO\Settings\Settings;
 use TheAnother\Plugin\SEO\Sitemap\SitemapSweeper;
 
 /**
- * The backfill runs one chain per data type (scope): posts and terms, each
- * with its own hook, saved position, self-heal and progress.
+ * The backfill runs one chain per post type (or partition of one) and per
+ * taxonomy, a few at a time.
  *
- * Options and the Action Scheduler queue are faked in memory, so the tests
- * assert on the state a call leaves behind rather than on call order.
+ * Options, the Action Scheduler queue and the option-row compare-and-swap
+ * are faked in memory, so the tests assert on the state a call leaves
+ * behind rather than on call order.
  */
 #[CoversClass( IndexableBackfill::class )]
 class IndexableBackfillTest extends TestCase {
 	use MockeryPHPUnitIntegration;
+
+	private const PRODUCT_ITEMS = 'posts:product@aucteeno_item';
 
 	private $sync;
 	private $settings;
@@ -35,36 +39,71 @@ class IndexableBackfillTest extends TestCase {
 	/** @var array<string, mixed> In-memory options. */
 	private array $options = array();
 
-	/** @var array<string, bool> Hooks with a pending or running action. */
+	/** @var array<string, bool> Pending or running actions, keyed hook|chain. */
 	private array $queued = array();
 
-	/** @var array<int, array{0: string, 1: array<string, string>}> Enqueued (hook, args). */
+	/** @var array<int, array{0: string, 1: string}> Enqueued (hook, chain). */
 	private array $enqueued = array();
 
-	/** @var array<int, string> Object-cache deletes, as group:key. */
-	private array $cache_deletes = array();
+	/** @var array<int, string> SQL handed to get_var. */
+	private array $queries = array();
 
 	protected function setUp(): void {
 		parent::setUp();
 		Monkey\setUp();
 
+		$this->options  = array();
+		$this->queued   = array();
+		$this->enqueued = array();
+		$this->queries  = array();
+
 		global $wpdb;
-		$wpdb                = Mockery::mock( 'wpdb' );
-		$wpdb->prefix        = 'wp_';
-		$wpdb->posts         = 'wp_posts';
-		$wpdb->terms         = 'wp_terms';
-		$wpdb->term_taxonomy = 'wp_term_taxonomy';
-		$this->wpdb          = $wpdb;
-		$this->wpdb->shouldReceive( 'prepare' )->andReturnUsing( static fn( string $sql, ...$args ): array => array( $sql, $args ) )->byDefault();
+		$wpdb                     = Mockery::mock( 'wpdb' );
+		$wpdb->prefix             = 'wp_';
+		$wpdb->posts              = 'wp_posts';
+		$wpdb->terms              = 'wp_terms';
+		$wpdb->term_taxonomy      = 'wp_term_taxonomy';
+		$wpdb->term_relationships = 'wp_term_relationships';
+		$wpdb->options            = 'wp_options';
+		$this->wpdb               = $wpdb;
+
+		// prepare() keeps the SQL and the values apart so a test can read both.
+		$this->wpdb->shouldReceive( 'prepare' )->andReturnUsing(
+			static function ( string $sql, ...$args ): array {
+				return array( $sql, 1 === count( $args ) && is_array( $args[0] ) ? $args[0] : $args );
+			}
+		)->byDefault();
+
+		// The compare-and-swap UPDATE, played against the in-memory options.
+		$this->wpdb->shouldReceive( 'query' )->andReturnUsing(
+			function ( array $prepared ): int {
+				list( $sql, $args ) = $prepared;
+				TestCase::assertStringStartsWith( 'UPDATE wp_options SET option_value', $sql );
+				list( $new, $name, $expected ) = $args;
+
+				if ( ! isset( $this->options[ $name ] ) || serialize( $this->options[ $name ] ) !== $expected ) {
+					return 0;
+				}
+
+				$this->options[ $name ] = unserialize( $new );
+
+				return 1;
+			}
+		)->byDefault();
+
+		// Counts in a chain's first batch: total, then the ID ceiling.
+		$this->wpdb->shouldReceive( 'get_var' )->andReturnUsing(
+			function ( $query ): int {
+				$this->queries[] = is_array( $query ) ? $query[0] : (string) $query;
+
+				return str_contains( (string) end( $this->queries ), 'MAX(' ) ? 10000 : 1000;
+			}
+		)->byDefault();
 
 		$this->sync     = Mockery::mock( IndexableSync::class );
 		$this->settings = Mockery::mock( Settings::class );
 		$this->settings->shouldReceive( 'get_enabled_post_types' )->andReturn( array( 'post', 'product' ) )->byDefault();
-		$this->settings->shouldReceive( 'get_enabled_taxonomies' )->andReturn( array( 'category' ) )->byDefault();
-
-		$this->options  = array();
-		$this->queued   = array();
-		$this->enqueued = array();
+		$this->settings->shouldReceive( 'get_enabled_taxonomies' )->andReturn( array( 'category', 'aucteeno-location' ) )->byDefault();
 
 		Functions\when( 'get_option' )->alias( fn( string $name, $default = false ) => $this->options[ $name ] ?? $default );
 		Functions\when( 'update_option' )->alias(
@@ -76,28 +115,27 @@ class IndexableBackfillTest extends TestCase {
 		);
 		Functions\when( 'delete_option' )->alias(
 			function ( string $name ): bool {
+				$existed = isset( $this->options[ $name ] );
 				unset( $this->options[ $name ] );
 
-				return true;
+				return $existed;
 			}
 		);
-		Functions\when( 'as_has_scheduled_action' )->alias( fn( string $hook ): bool => $this->queued[ $hook ] ?? false );
+		Functions\when( 'wp_cache_delete' )->justReturn( true );
+		Functions\when( 'maybe_serialize' )->alias( static fn( $value ) => is_array( $value ) || is_object( $value ) ? serialize( $value ) : $value );
+		Functions\when( 'sanitize_key' )->alias( static fn( string $key ): string => (string) preg_replace( '/[^a-z0-9_\-]/', '', strtolower( $key ) ) );
+		Functions\when( 'sanitize_title' )->alias( static fn( string $title ): string => strtolower( $title ) );
+		Functions\when( 'as_has_scheduled_action' )->alias(
+			fn( string $hook, $args = null ): bool => $this->queued[ $hook . '|' . ( $args['chain'] ?? '' ) ] ?? false
+		);
 		Functions\when( 'as_enqueue_async_action' )->alias(
 			function ( string $hook, array $args, string $group ): int {
 				TestCase::assertSame( IndexableBackfill::GROUP, $group );
-				$this->enqueued[]      = array( $hook, $args );
-				$this->queued[ $hook ] = true; // A pending action counts as scheduled, as in Action Scheduler.
+				$this->enqueued[] = array( $hook, $args['chain'] );
+				// A pending action counts as scheduled, as in Action Scheduler.
+				$this->queued[ $hook . '|' . $args['chain'] ] = true;
 
 				return count( $this->enqueued );
-			}
-		);
-
-		$this->cache_deletes = array();
-		Functions\when( 'wp_cache_delete' )->alias(
-			function ( string $key, string $group ): bool {
-				$this->cache_deletes[] = $group . ':' . $key;
-
-				return true;
 			}
 		);
 
@@ -126,23 +164,82 @@ class IndexableBackfillTest extends TestCase {
 	}
 
 	/**
-	 * Term rows as the terms slice query returns them.
-	 *
-	 * @param array<int, int> $ids Term IDs.
-	 * @return array<int, object>
+	 * The aucteeno-nexus split of `product`.
 	 */
-	private static function term_rows( array $ids ): array {
-		return array_map( static fn( int $id ): object => (object) array( 'term_id' => (string) $id, 'taxonomy' => 'category' ), $ids );
+	private static function product_partitions(): array {
+		return array(
+			array( 'name' => 'aucteeno_auction', 'label' => 'Auctions', 'taxonomy' => 'product_type', 'terms' => array( 'aucteeno-ext-auction' ), 'operator' => 'IN' ),
+			array( 'name' => 'aucteeno_item', 'label' => 'Lots', 'taxonomy' => 'product_type', 'terms' => array( 'aucteeno-ext-item' ), 'operator' => 'IN' ),
+			array( 'name' => 'other', 'label' => 'Products', 'taxonomy' => 'product_type', 'terms' => array( 'aucteeno-ext-auction', 'aucteeno-ext-item' ), 'operator' => 'NOT IN' ),
+		);
+	}
+
+	/**
+	 * Split `product` as aucteeno-nexus does.
+	 */
+	private function split_products(): void {
+		Filters\expectApplied( 'taseo_backfill_partitions' )->andReturnUsing(
+			static fn( array $partitions, string $post_type ): array => 'product' === $post_type ? self::product_partitions() : $partitions
+		);
+	}
+
+	/**
+	 * Saved state of a chain.
+	 */
+	private function state( string $key ): ?array {
+		return $this->options[ IndexableBackfill::option_for( $key ) ] ?? null;
+	}
+
+	/**
+	 * Put a chain in flight, as dispatch() and a first batch would leave it.
+	 */
+	private function in_flight( string $key, array $overrides = array() ): void {
+		list( $scope, $rest ) = explode( ':', $key, 2 );
+		$subject              = explode( '@', $rest )[0];
+
+		$this->options[ IndexableBackfill::option_for( $key ) ] = $overrides + array(
+			'key'       => $key,
+			'scope'     => $scope,
+			'subject'   => $subject,
+			'label'     => $subject,
+			'partition' => null,
+			'mode'      => 'full',
+			'last_id'   => 0,
+			'started'   => true,
+			'total'     => 1000,
+			'max_id'    => 10000,
+		);
+
+		$run   = $this->options[ IndexableBackfill::CHAINS_OPTION ] ?? array();
+		$run[] = $key;
+
+		$this->options[ IndexableBackfill::CHAINS_OPTION ] = array_values( array_unique( $run ) );
+	}
+
+	/**
+	 * Mark a chain's batch as pending or running.
+	 */
+	private function queue( string $key ): void {
+		$this->queued[ IndexableBackfill::hook_for( $key ) . '|' . $key ] = true;
+	}
+
+	/**
+	 * Keys of the enqueued chains, in order.
+	 *
+	 * @return array<int, string>
+	 */
+	private function enqueued_keys(): array {
+		return array_column( $this->enqueued, 1 );
 	}
 
 	// ---------------------------------------------------------------------
-	// Wiring.
+	// Wiring and catalogue.
 	// ---------------------------------------------------------------------
 
-	public function test_init_hooks_both_chains_the_legacy_hook_and_heal(): void {
+	public function test_init_hooks_both_chain_hooks_the_legacy_hook_and_heal(): void {
 		$hooks = Mockery::mock( HookManager::class );
-		$hooks->shouldReceive( 'register_action' )->once()->with( IndexableBackfill::POSTS_HOOK, array( $this->backfill, 'handle_posts_action' ) );
-		$hooks->shouldReceive( 'register_action' )->once()->with( IndexableBackfill::TERMS_HOOK, array( $this->backfill, 'handle_terms_action' ) );
+		$hooks->shouldReceive( 'register_action' )->once()->with( IndexableBackfill::POSTS_HOOK, array( $this->backfill, 'handle_chain_action' ) );
+		$hooks->shouldReceive( 'register_action' )->once()->with( IndexableBackfill::TERMS_HOOK, array( $this->backfill, 'handle_chain_action' ) );
 		$hooks->shouldReceive( 'register_action' )->once()->with( IndexableBackfill::HOOK, array( $this->backfill, 'handle_legacy_action' ) );
 
 		foreach ( array( 'action_scheduler_failed_action', 'action_scheduler_failed_execution', 'action_scheduler_unexpected_shutdown', SitemapSweeper::HOOK ) as $hook ) {
@@ -152,317 +249,351 @@ class IndexableBackfillTest extends TestCase {
 		$this->backfill->init( $hooks );
 	}
 
+	public function test_one_chain_per_post_type_and_per_taxonomy(): void {
+		$this->assertSame(
+			array( 'posts:post', 'posts:product', 'terms:category', 'terms:aucteeno-location' ),
+			array_keys( $this->backfill->chains() )
+		);
+	}
+
+	public function test_a_partitioned_post_type_becomes_one_chain_per_partition(): void {
+		$this->split_products();
+
+		$chains = $this->backfill->chains();
+
+		$this->assertSame(
+			array( 'posts:post', 'posts:product@aucteeno_auction', self::PRODUCT_ITEMS, 'posts:product@other', 'terms:category', 'terms:aucteeno-location' ),
+			array_keys( $chains )
+		);
+		$this->assertSame( 'Lots', $chains[ self::PRODUCT_ITEMS ]['label'] );
+		$this->assertSame( 'NOT IN', $chains['posts:product@other']['partition']['operator'] );
+	}
+
+	public function test_an_invalid_partition_list_leaves_the_post_type_whole(): void {
+		// One bad partition voids the list: a partial split would leave posts
+		// unscanned.
+		$partitions   = self::product_partitions();
+		$partitions[] = array( 'name' => 'broken', 'taxonomy' => 'product_type', 'terms' => array(), 'operator' => 'IN' );
+		Filters\expectApplied( 'taseo_backfill_partitions' )->andReturn( $partitions );
+
+		$this->assertArrayHasKey( 'posts:product', $this->backfill->chains() );
+	}
+
+	public function test_duplicate_partition_names_void_the_list(): void {
+		$partitions            = self::product_partitions();
+		$partitions[2]['name'] = 'aucteeno_item';
+		Filters\expectApplied( 'taseo_backfill_partitions' )->andReturn( $partitions );
+
+		$this->assertArrayHasKey( 'posts:product', $this->backfill->chains() );
+	}
+
 	// ---------------------------------------------------------------------
-	// dispatch().
+	// dispatch() and the concurrency limit.
 	// ---------------------------------------------------------------------
 
-	public function test_dispatch_starts_both_chains_side_by_side(): void {
+	public function test_dispatch_starts_up_to_the_limit_and_the_rest_wait(): void {
 		$results = $this->backfill->dispatch( 'full' );
 
 		$this->assertSame(
 			array(
-				'posts' => IndexableBackfill::DISPATCH_STARTED,
-				'terms' => IndexableBackfill::DISPATCH_STARTED,
+				'posts:post'              => IndexableBackfill::DISPATCH_STARTED,
+				'posts:product'           => IndexableBackfill::DISPATCH_STARTED,
+				'terms:category'          => IndexableBackfill::DISPATCH_STARTED,
+				'terms:aucteeno-location' => IndexableBackfill::DISPATCH_WAITING,
 			),
 			$results
 		);
-		$this->assertSame( array( 'last_id' => 0, 'mode' => 'full' ), $this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] );
-		$this->assertSame( array( 'last_id' => 0, 'mode' => 'full' ), $this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] );
+		$this->assertSame( array( 'posts:post', 'posts:product', 'terms:category' ), $this->enqueued_keys() );
+		$this->assertSame( IndexableBackfill::POSTS_HOOK, $this->enqueued[0][0] );
+		$this->assertSame( IndexableBackfill::TERMS_HOOK, $this->enqueued[2][0] );
+		$this->assertFalse( $this->state( 'terms:aucteeno-location' )['started'] );
 		$this->assertSame(
-			array(
-				array( IndexableBackfill::POSTS_HOOK, array( 'mode' => 'full' ) ),
-				array( IndexableBackfill::TERMS_HOOK, array( 'mode' => 'full' ) ),
-			),
-			$this->enqueued
+			array( 'posts:post', 'posts:product', 'terms:category', 'terms:aucteeno-location' ),
+			$this->options[ IndexableBackfill::CHAINS_OPTION ]
 		);
 	}
 
-	public function test_dispatch_of_one_scope_leaves_the_other_alone(): void {
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array( 'last_id' => 900, 'mode' => 'full' );
+	public function test_the_concurrency_limit_is_filterable(): void {
+		Filters\expectApplied( 'taseo_backfill_max_concurrent' )->andReturn( 1 );
 
-		$results = $this->backfill->dispatch( 'full', false, array( IndexableBackfill::SCOPE_TERMS ) );
+		$this->backfill->dispatch( 'full' );
 
-		$this->assertSame( array( 'terms' => IndexableBackfill::DISPATCH_STARTED ), $results );
-		$this->assertSame( array( 'last_id' => 900, 'mode' => 'full' ), $this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] );
-		$this->assertSame( array( array( IndexableBackfill::TERMS_HOOK, array( 'mode' => 'full' ) ) ), $this->enqueued );
+		$this->assertSame( array( 'posts:post' ), $this->enqueued_keys() );
 	}
 
-	public function test_dispatch_reports_a_live_scope_as_queued_and_starts_the_other(): void {
-		$this->queued[ IndexableBackfill::POSTS_HOOK ] = true;
+	public function test_include_and_exclude_select_chains(): void {
+		$this->split_products();
 
-		$results = $this->backfill->dispatch( 'full', true );
+		$results = $this->backfill->dispatch( 'full', false, array( 'product', 'aucteeno-location' ), array( 'aucteeno_item' ) );
 
-		$this->assertSame( IndexableBackfill::DISPATCH_QUEUED, $results['posts'] );
-		$this->assertSame( IndexableBackfill::DISPATCH_STARTED, $results['terms'] );
-		$this->assertSame( array( array( IndexableBackfill::TERMS_HOOK, array( 'mode' => 'full' ) ) ), $this->enqueued );
+		$this->assertSame( array( 'posts:product@aucteeno_auction', 'posts:product@other', 'terms:aucteeno-location' ), array_keys( $results ) );
 	}
 
-	public function test_dispatch_resume_continues_a_saved_scope_of_the_same_mode_and_clears_its_heal_cap(): void {
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array(
-			'last_id'       => 19015,
-			'mode'          => 'permalink',
-			'heal_position' => 'posts:19015',
-			'heals'         => IndexableBackfill::MAX_HEALS,
-		);
-
-		$results = $this->backfill->dispatch( 'permalink', true );
-
-		$this->assertSame( IndexableBackfill::DISPATCH_RESUMED, $results['posts'] );
-		$this->assertSame( IndexableBackfill::DISPATCH_STARTED, $results['terms'] );
-		$this->assertSame( array( 'last_id' => 19015, 'mode' => 'permalink' ), $this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] );
+	public function test_dispatch_with_nothing_selected_does_nothing(): void {
+		$this->assertSame( array(), $this->backfill->dispatch( 'full', false, array( 'media' ) ) );
+		$this->assertSame( array(), $this->enqueued );
+		$this->assertArrayNotHasKey( IndexableBackfill::CHAINS_OPTION, $this->options );
 	}
 
-	public function test_dispatch_resume_restarts_a_saved_scope_of_another_mode(): void {
-		// A saved full chain does not owe the permalink completion event, so
-		// a permalink request cannot pick it up half way.
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array( 'last_id' => 800, 'mode' => 'full' );
+	public function test_dispatch_reports_a_running_chain_as_queued_and_leaves_it(): void {
+		$this->in_flight( 'posts:post', array( 'last_id' => 70 ) );
+		$this->queue( 'posts:post' );
 
-		$results = $this->backfill->dispatch( 'permalink', true, array( IndexableBackfill::SCOPE_POSTS ) );
+		$results = $this->backfill->dispatch( 'full', false, array( 'post' ) );
 
-		$this->assertSame( array( 'posts' => IndexableBackfill::DISPATCH_STARTED ), $results );
-		$this->assertSame( array( 'last_id' => 0, 'mode' => 'permalink' ), $this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] );
+		$this->assertSame( array( 'posts:post' => IndexableBackfill::DISPATCH_QUEUED ), $results );
+		$this->assertSame( 70, $this->state( 'posts:post' )['last_id'] );
+	}
+
+	public function test_dispatch_resume_continues_a_saved_chain_of_the_same_mode_and_clears_its_heal_cap(): void {
+		$this->in_flight( 'posts:post', array( 'last_id' => 19015, 'mode' => 'permalink', 'heal_position' => 'posts:post:19015', 'heals' => IndexableBackfill::MAX_HEALS ) );
+
+		$results = $this->backfill->dispatch( 'permalink', true, array( 'post' ) );
+
+		$this->assertSame( array( 'posts:post' => IndexableBackfill::DISPATCH_RESUMED ), $results );
+		$this->assertSame( 19015, $this->state( 'posts:post' )['last_id'] );
+		$this->assertArrayNotHasKey( 'heals', $this->state( 'posts:post' ) );
+		$this->assertSame( array( 'posts:post' ), $this->enqueued_keys() );
+	}
+
+	public function test_dispatch_resume_restarts_a_saved_chain_of_another_mode(): void {
+		// A saved full chain does not owe the permalink completion event.
+		$this->in_flight( 'posts:post', array( 'last_id' => 800 ) );
+
+		$this->backfill->dispatch( 'permalink', true, array( 'post' ) );
+
+		$this->assertSame( 0, $this->state( 'posts:post' )['last_id'] );
+		$this->assertSame( 'permalink', $this->state( 'posts:post' )['mode'] );
 	}
 
 	public function test_dispatch_without_resume_restarts_over_saved_progress(): void {
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 40, 'mode' => 'full' );
+		$this->in_flight( 'terms:category', array( 'last_id' => 40, 'started' => false ) );
 
-		$this->backfill->dispatch( 'full', false, array( IndexableBackfill::SCOPE_TERMS ) );
+		$this->backfill->dispatch( 'full', false, array( 'category' ) );
 
-		$this->assertSame( array( 'last_id' => 0, 'mode' => 'full' ), $this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] );
-	}
-
-	public function test_dispatch_ignores_unknown_scopes(): void {
-		$this->assertSame( array(), $this->backfill->dispatch( 'full', false, array( 'media' ) ) );
-		$this->assertSame( array(), $this->enqueued );
+		$this->assertSame( 0, $this->state( 'terms:category' )['last_id'] );
 	}
 
 	// ---------------------------------------------------------------------
 	// Batches.
 	// ---------------------------------------------------------------------
 
-	public function test_full_posts_batch_syncs_each_id_and_reenqueues_the_posts_chain(): void {
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array( 'last_id' => 0, 'mode' => 'full' );
-
-		$ids = range( 1, IndexableBackfill::BATCH_SIZE );
-		$this->wpdb->shouldReceive( 'get_col' )->once()->andReturn( array_map( 'strval', $ids ) );
+	public function test_the_first_batch_counts_the_chain_once(): void {
+		$this->in_flight( 'posts:post' );
+		unset( $this->options[ IndexableBackfill::option_for( 'posts:post' ) ]['total'], $this->options[ IndexableBackfill::option_for( 'posts:post' ) ]['max_id'] );
+		$this->wpdb->shouldReceive( 'get_col' )->once()->andReturn( array_map( 'strval', range( 1, IndexableBackfill::BATCH_SIZE ) ) );
 		$this->sync->shouldReceive( 'sync_post' )->times( IndexableBackfill::BATCH_SIZE );
 
-		$this->backfill->process_batch( IndexableBackfill::SCOPE_POSTS, 'full' );
+		$this->backfill->process_batch( 'posts:post' );
 
-		$this->assertSame( array( 'last_id' => IndexableBackfill::BATCH_SIZE, 'mode' => 'full' ), $this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] );
-		$this->assertSame( array( array( IndexableBackfill::POSTS_HOOK, array( 'mode' => 'full' ) ) ), $this->enqueued );
+		$this->assertSame( 1000, $this->state( 'posts:post' )['total'] );
+		$this->assertSame( 10000, $this->state( 'posts:post' )['max_id'] );
+		$this->assertCount( 2, $this->queries );
 	}
 
-	public function test_short_posts_batch_finishes_the_posts_chain_only(): void {
-		// Before 1.8.0 a short posts slice flipped the chain to terms; now the
-		// posts chain simply ends and the terms chain is untouched.
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array( 'last_id' => 5000, 'mode' => 'full' );
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 30, 'mode' => 'full' );
+	public function test_full_posts_batch_syncs_each_id_and_reenqueues_its_chain(): void {
+		$this->in_flight( 'posts:post' );
+		$this->wpdb->shouldReceive( 'get_col' )->once()->andReturn( array_map( 'strval', range( 1, IndexableBackfill::BATCH_SIZE ) ) );
+		$this->sync->shouldReceive( 'sync_post' )->times( IndexableBackfill::BATCH_SIZE );
 
-		$this->wpdb->shouldReceive( 'get_col' )->once()->andReturn( array( '5001', '5002' ) );
+		$this->backfill->process_batch( 'posts:post' );
+
+		$this->assertSame( IndexableBackfill::BATCH_SIZE, $this->state( 'posts:post' )['last_id'] );
+		$this->assertSame( array( array( IndexableBackfill::POSTS_HOOK, 'posts:post' ) ), $this->enqueued );
+		$this->assertSame( array(), $this->queries, 'A counted chain is never counted again.' );
+	}
+
+	public function test_a_partition_chain_limits_its_slice_by_terms(): void {
+		$this->in_flight( self::PRODUCT_ITEMS, array( 'partition' => self::product_partitions()[1] ) );
+
+		$this->wpdb->shouldReceive( 'prepare' )
+			->once()
+			->with(
+				Mockery::on( static fn( string $sql ): bool => str_contains( $sql, 'AND ID IN (' ) && str_contains( $sql, 'tt.taxonomy = %s AND t.slug IN (%s)' ) ),
+				array( 0, 'product', 'product_type', 'aucteeno-ext-item', IndexableBackfill::BATCH_SIZE )
+			)
+			->andReturn( 'SQL' );
+		$this->wpdb->shouldReceive( 'get_col' )->once()->with( 'SQL' )->andReturn( array( '7', '9' ) );
 		$this->sync->shouldReceive( 'sync_post' )->twice();
 
-		$this->backfill->process_batch( IndexableBackfill::SCOPE_POSTS, 'full' );
+		$this->backfill->process_batch( self::PRODUCT_ITEMS );
 
-		$this->assertArrayNotHasKey( IndexableBackfill::POSTS_PROGRESS_OPTION, $this->options );
-		$this->assertSame( array( 'last_id' => 30, 'mode' => 'full' ), $this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] );
-		$this->assertSame( array(), $this->enqueued );
+		$this->assertNull( $this->state( self::PRODUCT_ITEMS ), 'A short slice finishes the chain.' );
 	}
 
-	public function test_terms_batch_syncs_term_ids_with_taxonomy_and_finishes_on_a_short_slice(): void {
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 0, 'mode' => 'full' );
+	public function test_the_not_in_partition_selects_everything_else(): void {
+		$this->in_flight( 'posts:product@other', array( 'partition' => self::product_partitions()[2] ) );
 
-		$this->wpdb->shouldReceive( 'get_results' )->once()->andReturn( self::term_rows( array( 10, 11 ) ) );
-		$this->sync->shouldReceive( 'sync_term' )->once()->with( 10, 'category' );
-		$this->sync->shouldReceive( 'sync_term' )->once()->with( 11, 'category' );
+		$this->wpdb->shouldReceive( 'prepare' )
+			->once()
+			->with(
+				Mockery::on( static fn( string $sql ): bool => str_contains( $sql, 'AND ID NOT IN (' ) && str_contains( $sql, 't.slug IN (%s,%s)' ) ),
+				array( 0, 'product', 'product_type', 'aucteeno-ext-auction', 'aucteeno-ext-item', IndexableBackfill::BATCH_SIZE )
+			)
+			->andReturn( 'SQL' );
+		$this->wpdb->shouldReceive( 'get_col' )->once()->andReturn( array() );
 
-		$this->backfill->process_batch( IndexableBackfill::SCOPE_TERMS, 'full' );
+		$this->backfill->process_batch( 'posts:product@other' );
 
-		$this->assertArrayNotHasKey( IndexableBackfill::TERMS_PROGRESS_OPTION, $this->options );
+		$this->assertNull( $this->state( 'posts:product@other' ) );
 	}
 
-	public function test_full_terms_batch_saves_the_last_term_id_and_reenqueues_the_terms_chain(): void {
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 0, 'mode' => 'full' );
+	public function test_terms_batch_syncs_term_ids_with_taxonomy_and_saves_the_last_one(): void {
+		$this->in_flight( 'terms:category' );
 
-		$this->wpdb->shouldReceive( 'get_results' )->once()->andReturn( self::term_rows( range( 1, IndexableBackfill::BATCH_SIZE ) ) );
-		$this->sync->shouldReceive( 'sync_term' )->times( IndexableBackfill::BATCH_SIZE );
+		$rows = array_map( static fn( int $id ): object => (object) array( 'term_id' => (string) $id, 'taxonomy' => 'category' ), range( 1, IndexableBackfill::BATCH_SIZE ) );
+		$this->wpdb->shouldReceive( 'get_results' )->once()->andReturn( $rows );
+		$this->sync->shouldReceive( 'sync_term' )->times( IndexableBackfill::BATCH_SIZE )->with( Mockery::type( 'int' ), 'category' );
 
-		$this->backfill->process_batch( IndexableBackfill::SCOPE_TERMS, 'full' );
+		$this->backfill->process_batch( 'terms:category' );
 
-		$this->assertSame( IndexableBackfill::BATCH_SIZE, $this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ]['last_id'] );
-		$this->assertSame( array( array( IndexableBackfill::TERMS_HOOK, array( 'mode' => 'full' ) ) ), $this->enqueued );
+		$this->assertSame( IndexableBackfill::BATCH_SIZE, $this->state( 'terms:category' )['last_id'] );
+		$this->assertSame( array( array( IndexableBackfill::TERMS_HOOK, 'terms:category' ) ), $this->enqueued );
+	}
+
+	public function test_a_disabled_subject_finishes_its_chain_without_querying(): void {
+		$this->settings->shouldReceive( 'get_enabled_taxonomies' )->andReturn( array( 'category' ) );
+		$this->in_flight( 'terms:aucteeno-location' );
+		$this->wpdb->shouldNotReceive( 'get_results' );
+
+		$this->backfill->process_batch( 'terms:aucteeno-location' );
+
+		$this->assertNull( $this->state( 'terms:aucteeno-location' ) );
 	}
 
 	public function test_process_batch_without_saved_state_is_a_noop(): void {
 		$this->wpdb->shouldNotReceive( 'get_col' );
 
-		$this->backfill->process_batch( IndexableBackfill::SCOPE_POSTS, 'full' );
+		$this->backfill->process_batch( 'posts:post' );
 
 		$this->assertSame( array(), $this->enqueued );
 	}
 
-	public function test_handlers_survive_action_scheduler_named_arg_dispatch(): void {
-		// Action Scheduler dispatches via call_user_func_array( $callback, array( 'mode' => 'full' ) ),
-		// which PHP 8 binds as named args. No state, so each handler is a no-op.
-		call_user_func_array( array( $this->backfill, 'handle_posts_action' ), array( 'mode' => 'full' ) );
-		call_user_func_array( array( $this->backfill, 'handle_terms_action' ), array( 'mode' => 'full' ) );
-		$this->backfill->handle_posts_action( 'permalink' );
+	public function test_the_handler_survives_action_scheduler_named_arg_dispatch(): void {
+		// Action Scheduler dispatches via call_user_func_array( $callback, array( 'chain' => key ) ),
+		// which PHP 8 binds as named args. No state, so it is a no-op.
+		call_user_func_array( array( $this->backfill, 'handle_chain_action' ), array( 'chain' => 'posts:post' ) );
+		$this->backfill->handle_chain_action( array( 'chain' => 'terms:category' ) );
 
 		$this->assertSame( array(), $this->enqueued );
 	}
-
-	public function test_subjects_in_the_saved_state_narrow_the_slice_to_enabled_ones(): void {
-		// The include/exclude hook: a scope state's subjects list limits the
-		// slice to those enabled types; a type that is not enabled is dropped.
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array(
-			'last_id'  => 0,
-			'mode'     => 'full',
-			'subjects' => array( 'product', 'page' ),
-		);
-
-		$this->wpdb->shouldReceive( 'prepare' )
-			->once()
-			->with( Mockery::type( 'string' ), array( 0, 'product', IndexableBackfill::BATCH_SIZE ) )
-			->andReturn( 'SQL' );
-		$this->wpdb->shouldReceive( 'get_col' )->once()->with( 'SQL' )->andReturn( array() );
-
-		$this->backfill->process_batch( IndexableBackfill::SCOPE_POSTS, 'full' );
-
-		$this->assertArrayNotHasKey( IndexableBackfill::POSTS_PROGRESS_OPTION, $this->options );
-	}
-
-	public function test_a_scope_with_nothing_enabled_finishes_without_querying(): void {
-		$this->settings->shouldReceive( 'get_enabled_taxonomies' )->andReturn( array() );
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 0, 'mode' => 'full' );
-		$this->wpdb->shouldNotReceive( 'get_results' );
-
-		$this->backfill->process_batch( IndexableBackfill::SCOPE_TERMS, 'full' );
-
-		$this->assertArrayNotHasKey( IndexableBackfill::TERMS_PROGRESS_OPTION, $this->options );
-	}
-
-	// ---------------------------------------------------------------------
-	// Permalink rebuild completion.
-	// ---------------------------------------------------------------------
-
-	public function test_permalink_rebuild_completes_only_when_the_last_scope_finishes(): void {
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array( 'last_id' => 0, 'mode' => 'permalink' );
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 0, 'mode' => 'permalink' );
-		$this->wpdb->shouldReceive( 'get_results' )->andReturn( array() );
-		$this->wpdb->shouldReceive( 'get_col' )->andReturn( array() );
-
-		Actions\expectDone( 'taseo_permalinks_rebuilt' )->once();
-
-		// Terms finish first: posts are still in flight, so no event yet.
-		$this->backfill->process_batch( IndexableBackfill::SCOPE_TERMS, 'permalink' );
-		$this->assertArrayHasKey( IndexableBackfill::POSTS_PROGRESS_OPTION, $this->options );
-
-		// Posts finish last: the rebuild is complete.
-		$this->backfill->process_batch( IndexableBackfill::SCOPE_POSTS, 'permalink' );
-	}
-
-	public function test_a_finishing_permalink_scope_reads_the_other_scope_fresh(): void {
-		// Without dropping the cached options first, a worker that loaded them
-		// before the other chain finished would see it still in flight, and
-		// the rebuild event would never fire.
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 0, 'mode' => 'permalink' );
-		$this->wpdb->shouldReceive( 'get_results' )->andReturn( array() );
-
-		Actions\expectDone( 'taseo_permalinks_rebuilt' )->once();
-
-		$this->backfill->process_batch( IndexableBackfill::SCOPE_TERMS, 'permalink' );
-
-		$this->assertSame(
-			array( 'options:alloptions', 'options:' . IndexableBackfill::POSTS_PROGRESS_OPTION ),
-			$this->cache_deletes
-		);
-	}
-
-	public function test_a_full_chain_finishing_fires_nothing(): void {
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 0, 'mode' => 'full' );
-		$this->wpdb->shouldReceive( 'get_results' )->andReturn( array() );
-
-		Actions\expectDone( 'taseo_permalinks_rebuilt' )->never();
-
-		$this->backfill->process_batch( IndexableBackfill::SCOPE_TERMS, 'full' );
-	}
-
-	public function test_a_permalink_scope_finishing_beside_a_full_one_completes_the_rebuild(): void {
-		// The other scope in flight is a plain full rescan: it owes no
-		// permalink event, so this scope's completion is the rebuild's.
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 0, 'mode' => 'permalink' );
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array( 'last_id' => 70, 'mode' => 'full' );
-		$this->wpdb->shouldReceive( 'get_results' )->andReturn( array() );
-
-		Actions\expectDone( 'taseo_permalinks_rebuilt' )->once();
-
-		$this->backfill->process_batch( IndexableBackfill::SCOPE_TERMS, 'permalink' );
-	}
-
-	// ---------------------------------------------------------------------
-	// Per-batch time budget (#28).
-	// ---------------------------------------------------------------------
 
 	public function test_posts_batch_stops_at_the_time_budget_and_saves_its_position(): void {
 		$backfill = $this->backfill_with_clock( array( 0.0, 1.0, 2.0, (float) IndexableBackfill::TIME_BUDGET ) );
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array( 'last_id' => 100, 'mode' => 'permalink' );
+		$this->in_flight( 'posts:post', array( 'last_id' => 100 ) );
 
 		$this->wpdb->shouldReceive( 'get_col' )->once()->andReturn( array_map( 'strval', range( 101, 100 + IndexableBackfill::BATCH_SIZE ) ) );
 		$this->sync->shouldReceive( 'sync_post' )->times( 3 );
 
-		$backfill->process_batch( IndexableBackfill::SCOPE_POSTS, 'permalink' );
+		$backfill->process_batch( 'posts:post' );
 
-		$this->assertSame( array( 'last_id' => 103, 'mode' => 'permalink' ), $this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] );
-		$this->assertSame( array( array( IndexableBackfill::POSTS_HOOK, array( 'mode' => 'permalink' ) ) ), $this->enqueued );
+		$this->assertSame( 103, $this->state( 'posts:post' )['last_id'] );
+		$this->assertSame( array( 'posts:post' ), $this->enqueued_keys() );
 	}
 
-	public function test_terms_batch_stops_at_the_time_budget_without_finishing(): void {
-		$backfill = $this->backfill_with_clock( array( 0.0, (float) IndexableBackfill::TIME_BUDGET ) );
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 0, 'mode' => 'permalink' );
+	// ---------------------------------------------------------------------
+	// Finishing: the next waiting chain, and permalink completion.
+	// ---------------------------------------------------------------------
 
-		$this->wpdb->shouldReceive( 'get_results' )->once()->andReturn( self::term_rows( array( 7, 9 ) ) );
-		$this->sync->shouldReceive( 'sync_term' )->once()->with( 7, 'category' );
+	public function test_a_finishing_chain_starts_the_next_waiting_one(): void {
+		$this->in_flight( 'posts:post' );
+		$this->queue( 'posts:post' ); // This batch is running.
+		$this->in_flight( 'posts:product' );
+		$this->queue( 'posts:product' );
+		$this->in_flight( 'terms:category' );
+		$this->queue( 'terms:category' );
+		$this->in_flight( 'terms:aucteeno-location', array( 'started' => false ) );
 
-		// Short slice, but not finished: no completion.
+		$this->wpdb->shouldReceive( 'get_col' )->once()->andReturn( array() );
+
+		$this->backfill->process_batch( 'posts:post' );
+
+		$this->assertNull( $this->state( 'posts:post' ) );
+		$this->assertTrue( $this->state( 'terms:aucteeno-location' )['started'] );
+		$this->assertSame( array( 'terms:aucteeno-location' ), $this->enqueued_keys() );
+	}
+
+	public function test_a_waiting_chain_another_process_already_started_is_not_started_twice(): void {
+		// Two chains finished at once; the other process's swap landed first,
+		// so this one's compare-and-swap changes no row.
+		$this->in_flight( 'terms:aucteeno-location', array( 'started' => false ) );
+		$this->wpdb->shouldReceive( 'query' )->andReturn( 0 );
+
+		$this->assertFalse( $this->backfill->heal() );
+
+		$this->assertSame( array(), $this->enqueued );
+	}
+
+	public function test_permalink_rebuild_completes_only_when_its_last_chain_finishes(): void {
+		$this->in_flight( 'posts:post', array( 'mode' => 'permalink' ) );
+		$this->queue( 'posts:post' );
+		$this->in_flight( 'terms:category', array( 'mode' => 'permalink' ) );
+		$this->queue( 'terms:category' );
+		$this->wpdb->shouldReceive( 'get_col' )->andReturn( array() );
+		$this->wpdb->shouldReceive( 'get_results' )->andReturn( array() );
+
+		Actions\expectDone( 'taseo_permalinks_rebuilt' )->once();
+
+		$this->backfill->process_batch( 'terms:category' );
+		$this->assertNotNull( $this->state( 'posts:post' ) );
+
+		$this->backfill->process_batch( 'posts:post' );
+	}
+
+	public function test_a_full_chain_finishing_fires_nothing(): void {
+		$this->in_flight( 'terms:category' );
+		$this->wpdb->shouldReceive( 'get_results' )->andReturn( array() );
+
 		Actions\expectDone( 'taseo_permalinks_rebuilt' )->never();
 
-		$backfill->process_batch( IndexableBackfill::SCOPE_TERMS, 'permalink' );
+		$this->backfill->process_batch( 'terms:category' );
+	}
 
-		$this->assertSame( array( 'last_id' => 7, 'mode' => 'permalink' ), $this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] );
-		$this->assertSame( array( array( IndexableBackfill::TERMS_HOOK, array( 'mode' => 'permalink' ) ) ), $this->enqueued );
+	public function test_a_permalink_chain_finishing_beside_only_full_chains_completes_the_rebuild(): void {
+		$this->in_flight( 'terms:category', array( 'mode' => 'permalink' ) );
+		$this->in_flight( 'posts:post', array( 'last_id' => 70 ) );
+		$this->queue( 'posts:post' );
+		$this->wpdb->shouldReceive( 'get_results' )->andReturn( array() );
+
+		Actions\expectDone( 'taseo_permalinks_rebuilt' )->once();
+
+		$this->backfill->process_batch( 'terms:category' );
 	}
 
 	// ---------------------------------------------------------------------
 	// Migration of a pre-1.8.0 single chain.
 	// ---------------------------------------------------------------------
 
-	public function test_a_legacy_chain_in_its_posts_phase_becomes_both_chains(): void {
-		// The production case: the old chain is deep into posts. Posts keep
-		// their position, and terms start now instead of after every post.
+	public function test_a_legacy_chain_in_its_posts_phase_becomes_every_chain(): void {
+		// The production case: the old chain is deep into posts. Every post
+		// chain keeps that position (post IDs share one sequence), and the
+		// term chains start from the beginning instead of after every post.
+		$this->split_products();
 		$this->options[ IndexableBackfill::PROGRESS_OPTION ] = array( 'phase' => 'posts', 'last_id' => 1452553, 'mode' => 'permalink', 'heals' => 2 );
 
 		$this->assertTrue( $this->backfill->heal() );
 
 		$this->assertArrayNotHasKey( IndexableBackfill::PROGRESS_OPTION, $this->options );
-		$this->assertSame( array( 'last_id' => 1452553, 'mode' => 'permalink' ), $this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] );
-		$this->assertSame( array( 'last_id' => 0, 'mode' => 'permalink' ), $this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] );
-		$this->assertSame(
-			array(
-				array( IndexableBackfill::POSTS_HOOK, array( 'mode' => 'permalink' ) ),
-				array( IndexableBackfill::TERMS_HOOK, array( 'mode' => 'permalink' ) ),
-			),
-			$this->enqueued
-		);
+
+		foreach ( array( 'posts:post', 'posts:product@aucteeno_auction', self::PRODUCT_ITEMS, 'posts:product@other' ) as $key ) {
+			$this->assertSame( 1452553, $this->state( $key )['last_id'], $key );
+			$this->assertSame( 'permalink', $this->state( $key )['mode'], $key );
+		}
+
+		$this->assertSame( 0, $this->state( 'terms:category' )['last_id'] );
+		$this->assertSame( 0, $this->state( 'terms:aucteeno-location' )['last_id'] );
+		$this->assertSame( array( 'posts:post', 'posts:product@aucteeno_auction', self::PRODUCT_ITEMS ), $this->enqueued_keys() );
 	}
 
-	public function test_a_legacy_chain_in_its_terms_phase_becomes_a_terms_chain(): void {
+	public function test_a_legacy_chain_in_its_terms_phase_becomes_the_term_chains(): void {
 		$this->options[ IndexableBackfill::PROGRESS_OPTION ] = array( 'phase' => 'terms', 'last_id' => 40, 'mode' => 'full' );
 
 		$this->backfill->handle_legacy_action();
 
-		$this->assertArrayNotHasKey( IndexableBackfill::POSTS_PROGRESS_OPTION, $this->options );
-		$this->assertSame( array( 'last_id' => 40, 'mode' => 'full' ), $this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] );
-		$this->assertSame( array( array( IndexableBackfill::TERMS_HOOK, array( 'mode' => 'full' ) ) ), $this->enqueued );
+		$this->assertNull( $this->state( 'posts:post' ) );
+		$this->assertSame( 40, $this->state( 'terms:category' )['last_id'] );
+		$this->assertSame( 40, $this->state( 'terms:aucteeno-location' )['last_id'] );
+		$this->assertSame( array( 'terms:category', 'terms:aucteeno-location' ), $this->enqueued_keys() );
 	}
 
 	public function test_a_legacy_batch_with_nothing_to_migrate_does_nothing(): void {
@@ -472,85 +603,78 @@ class IndexableBackfillTest extends TestCase {
 		$this->assertSame( array(), $this->enqueued );
 	}
 
-	public function test_a_process_that_lost_the_migration_race_starts_nothing(): void {
+	public function test_a_process_that_lost_the_migration_race_creates_nothing(): void {
 		// Another process deleted the old option between our read and our
-		// delete: delete_option() reports nothing removed, so this one must
-		// not create or queue a second set of chains.
+		// delete: delete_option() reports nothing removed.
 		$this->options[ IndexableBackfill::PROGRESS_OPTION ] = array( 'phase' => 'posts', 'last_id' => 500, 'mode' => 'full' );
 		Functions\when( 'delete_option' )->justReturn( false );
 
 		$this->assertFalse( $this->backfill->heal() );
 
-		$this->assertArrayNotHasKey( IndexableBackfill::POSTS_PROGRESS_OPTION, $this->options );
+		$this->assertNull( $this->state( 'posts:post' ) );
 		$this->assertSame( array(), $this->enqueued );
-	}
-
-	public function test_migration_keeps_a_scope_that_already_has_its_own_state(): void {
-		$this->options[ IndexableBackfill::PROGRESS_OPTION ]       = array( 'phase' => 'posts', 'last_id' => 500, 'mode' => 'full' );
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 77, 'mode' => 'full' );
-		$this->queued[ IndexableBackfill::TERMS_HOOK ]             = true;
-
-		$this->backfill->dispatch( 'full', true, array() );
-
-		$this->assertSame( array( 'last_id' => 500, 'mode' => 'full' ), $this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] );
-		$this->assertSame( array( 'last_id' => 77, 'mode' => 'full' ), $this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] );
-		$this->assertSame( array( array( IndexableBackfill::POSTS_HOOK, array( 'mode' => 'full' ) ) ), $this->enqueued );
 	}
 
 	// ---------------------------------------------------------------------
 	// heal().
 	// ---------------------------------------------------------------------
 
-	public function test_heal_reenqueues_each_dead_scope_from_its_saved_position(): void {
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array( 'last_id' => 19015, 'mode' => 'permalink' );
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 30, 'mode' => 'permalink' );
-		$this->queued[ IndexableBackfill::TERMS_HOOK ]             = true; // Terms chain is alive.
+	public function test_heal_reenqueues_a_dead_started_chain_from_its_position(): void {
+		$this->in_flight( 'posts:post', array( 'last_id' => 19015, 'mode' => 'permalink' ) );
+		$this->in_flight( 'terms:category' );
+		$this->queue( 'terms:category' );
 
 		$this->assertTrue( $this->backfill->heal() );
 
-		$this->assertSame(
-			array( 'last_id' => 19015, 'mode' => 'permalink', 'heal_position' => 'posts:19015', 'heals' => 1 ),
-			$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ]
-		);
-		$this->assertSame( array( 'last_id' => 30, 'mode' => 'permalink' ), $this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] );
-		$this->assertSame( array( array( IndexableBackfill::POSTS_HOOK, array( 'mode' => 'permalink' ) ) ), $this->enqueued );
+		$this->assertSame( 'posts:post:19015', $this->state( 'posts:post' )['heal_position'] );
+		$this->assertSame( 1, $this->state( 'posts:post' )['heals'] );
+		$this->assertSame( array( 'posts:post' ), $this->enqueued_keys() );
+	}
+
+	public function test_heal_starts_waiting_chains_when_there_is_room(): void {
+		$this->in_flight( 'terms:category', array( 'started' => false ) );
+
+		$this->assertTrue( $this->backfill->heal() );
+
+		$this->assertSame( array( 'terms:category' ), $this->enqueued_keys() );
+		$this->assertArrayNotHasKey( 'heals', $this->state( 'terms:category' ) );
 	}
 
 	public function test_heal_accepts_the_arguments_action_scheduler_failure_hooks_pass(): void {
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 5, 'mode' => 'full' );
+		$this->in_flight( 'terms:category' );
 
 		$this->assertTrue( call_user_func( array( $this->backfill, 'heal' ), 123, new \stdClass() ) );
 	}
 
-	public function test_heal_is_a_noop_without_a_chain_in_flight(): void {
+	public function test_heal_is_a_noop_without_a_run_in_flight(): void {
 		$this->assertFalse( $this->backfill->heal() );
 		$this->assertSame( array(), $this->enqueued );
 	}
 
 	public function test_heal_counts_repeat_attempts_at_the_same_position(): void {
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 40, 'mode' => 'full', 'heal_position' => 'terms:40', 'heals' => 2 );
+		$this->in_flight( 'terms:category', array( 'last_id' => 40, 'heal_position' => 'terms:category:40', 'heals' => 2 ) );
 
 		$this->backfill->heal();
 
-		$this->assertSame( 3, $this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ]['heals'] );
+		$this->assertSame( 3, $this->state( 'terms:category' )['heals'] );
 	}
 
-	public function test_heal_resets_the_count_once_the_chain_moved_on(): void {
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array( 'last_id' => 2000, 'mode' => 'full', 'heal_position' => 'posts:1500', 'heals' => IndexableBackfill::MAX_HEALS );
+	public function test_heal_gives_up_on_one_chain_without_blocking_the_others(): void {
+		$this->in_flight( 'posts:post', array( 'last_id' => 700, 'heal_position' => 'posts:post:700', 'heals' => IndexableBackfill::MAX_HEALS ) );
+		$this->in_flight( 'terms:category', array( 'last_id' => 3 ) );
 
 		$this->assertTrue( $this->backfill->heal() );
 
-		$this->assertSame( 'posts:2000', $this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ]['heal_position'] );
-		$this->assertSame( 1, $this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ]['heals'] );
+		$this->assertSame( array( 'terms:category' ), $this->enqueued_keys() );
 	}
 
-	public function test_heal_gives_up_on_one_scope_without_blocking_the_other(): void {
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array( 'last_id' => 700, 'mode' => 'full', 'heal_position' => 'posts:700', 'heals' => IndexableBackfill::MAX_HEALS );
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 3, 'mode' => 'full' );
+	public function test_two_healers_on_one_read_reenqueue_once(): void {
+		// The second process acted on the same read; its swap changes no row.
+		$this->in_flight( 'posts:post', array( 'last_id' => 500 ) );
+		$this->wpdb->shouldReceive( 'query' )->andReturn( 0 );
 
-		$this->assertTrue( $this->backfill->heal() );
-
-		$this->assertSame( array( array( IndexableBackfill::TERMS_HOOK, array( 'mode' => 'full' ) ) ), $this->enqueued );
+		$this->assertFalse( $this->backfill->heal() );
+		$this->assertSame( array(), $this->enqueued );
 	}
 
 	// ---------------------------------------------------------------------
@@ -559,59 +683,43 @@ class IndexableBackfillTest extends TestCase {
 
 	public function test_get_progress_is_idle_when_nothing_is_in_flight(): void {
 		$this->assertSame(
-			array( 'phase' => 'idle', 'total' => 0, 'processed' => 0, 'percentage' => 100.0, 'scopes' => array() ),
+			array( 'phase' => 'idle', 'total' => 0, 'processed' => 0, 'percentage' => 100.0, 'chains' => array() ),
 			$this->backfill->get_progress()
 		);
 	}
 
-	public function test_get_progress_reports_each_scope_and_their_sum(): void {
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array( 'last_id' => 40, 'mode' => 'permalink' );
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 5, 'mode' => 'permalink' );
-
-		// Call order: post total, post done, term total, term done.
-		$this->wpdb->shouldReceive( 'get_var' )->times( 4 )->andReturn( 100, 40, 20, 5 );
-
-		$progress = $this->backfill->get_progress();
-
-		$this->assertSame( 'posts+terms', $progress['phase'] );
-		$this->assertSame( 120, $progress['total'] );
-		$this->assertSame( 45, $progress['processed'] );
-		$this->assertSame( 37.5, $progress['percentage'] );
-		$this->assertSame( array( 'mode' => 'permalink', 'total' => 100, 'processed' => 40, 'percentage' => 40.0 ), $progress['scopes']['posts'] );
-		$this->assertSame( array( 'mode' => 'permalink', 'total' => 20, 'processed' => 5, 'percentage' => 25.0 ), $progress['scopes']['terms'] );
-	}
-
-	public function test_get_progress_of_a_fresh_scope_skips_the_processed_count(): void {
-		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 0, 'mode' => 'full' );
-		$this->wpdb->shouldReceive( 'get_var' )->once()->andReturn( 20 );
-
-		$progress = $this->backfill->get_progress();
-
-		$this->assertSame( 'terms', $progress['phase'] );
-		$this->assertSame( 0.0, $progress['percentage'] );
-	}
-
-	public function test_get_progress_skips_counting_when_nothing_is_enabled(): void {
-		$this->settings->shouldReceive( 'get_enabled_post_types' )->andReturn( array() );
-		$this->options[ IndexableBackfill::POSTS_PROGRESS_OPTION ] = array( 'last_id' => 9, 'mode' => 'full' );
+	public function test_get_progress_estimates_each_chain_from_its_position_without_counting(): void {
+		$this->in_flight( 'posts:post', array( 'last_id' => 2500 ) );
+		$this->in_flight( 'terms:category', array( 'started' => false ) );
+		unset( $this->options[ IndexableBackfill::option_for( 'terms:category' ) ]['total'] );
 		$this->wpdb->shouldNotReceive( 'get_var' );
 
 		$progress = $this->backfill->get_progress();
 
-		$this->assertSame( 100.0, $progress['scopes']['posts']['percentage'] );
+		$this->assertSame( 'posts+terms', $progress['phase'] );
+		$this->assertSame(
+			array( 'label' => 'post', 'scope' => 'posts', 'mode' => 'full', 'state' => 'running', 'total' => 1000, 'processed' => 250, 'percentage' => 25.0 ),
+			$progress['chains']['posts:post']
+		);
+		$this->assertSame( 'waiting', $progress['chains']['terms:category']['state'] );
+		$this->assertNull( $progress['chains']['terms:category']['total'] );
+		$this->assertSame( 1000, $progress['total'] );
+		$this->assertSame( 250, $progress['processed'] );
 	}
 
-	public function test_get_progress_reports_an_unmigrated_legacy_chain_as_its_scopes(): void {
-		// Between deploy and the first heal, the old option is still there;
-		// the screen shows what it will become, and nothing is written.
+	public function test_a_chain_in_flight_never_reads_as_done(): void {
+		$this->in_flight( 'posts:post', array( 'last_id' => 10000 ) );
+
+		$this->assertSame( 99.99, $this->backfill->get_progress()['chains']['posts:post']['percentage'] );
+	}
+
+	public function test_get_progress_reports_an_unmigrated_legacy_chain_and_writes_nothing(): void {
 		$this->options[ IndexableBackfill::PROGRESS_OPTION ] = array( 'phase' => 'posts', 'last_id' => 40, 'mode' => 'permalink' );
-		$this->wpdb->shouldReceive( 'get_var' )->times( 3 )->andReturn( 100, 40, 20 );
 
 		$progress = $this->backfill->get_progress();
 
-		$this->assertSame( 'posts+terms', $progress['phase'] );
-		$this->assertSame( 40.0, $progress['scopes']['posts']['percentage'] );
-		$this->assertSame( 0.0, $progress['scopes']['terms']['percentage'] );
+		$this->assertSame( 'posts', $progress['phase'] );
+		$this->assertArrayHasKey( 'legacy', $progress['chains'] );
 		$this->assertArrayHasKey( IndexableBackfill::PROGRESS_OPTION, $this->options );
 		$this->assertSame( array(), $this->enqueued );
 	}

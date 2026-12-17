@@ -276,7 +276,7 @@ class SettingsPageTest extends TestCase {
 		Functions\expect( 'wp_safe_redirect' )->once();
 		Functions\expect( 'admin_url' )->once()->andReturn( 'https://example.com/wp-admin/options-general.php?page=taseo' );
 
-		$this->backfill->shouldReceive( 'dispatch' )->once()->with( 'full', false, IndexableBackfill::SCOPES );
+		$this->backfill->shouldReceive( 'dispatch' )->once()->with( 'full', false, array() );
 
 		$this->page->handle_rescan( false ); // false = don't exit (testability flag).
 
@@ -290,9 +290,9 @@ class SettingsPageTest extends TestCase {
 	public function test_handle_rescan_dispatches_only_the_requested_type(): void {
 		foreach (
 			array(
-				'terms'   => array( IndexableBackfill::SCOPE_TERMS ),
-				'posts'   => array( IndexableBackfill::SCOPE_POSTS ),
-				'bogus'   => IndexableBackfill::SCOPES,
+				'terms' => array( IndexableBackfill::SCOPE_TERMS ),
+				'posts' => array( IndexableBackfill::SCOPE_POSTS ),
+				'bogus' => array(),
 			) as $type => $scopes
 		) {
 			$_POST['taseo_settings_nonce'] = 'nonce';
@@ -614,19 +614,20 @@ class SettingsPageTest extends TestCase {
 				'total'      => 3600000,
 				'processed'  => 504000,
 				'percentage' => 14.0,
-				'scopes'     => array(
-					'posts' => array( 'mode' => 'permalink', 'total' => 3590000, 'processed' => 504000, 'percentage' => 14.04 ),
-					'terms' => array( 'mode' => 'permalink', 'total' => 10000, 'processed' => 2500, 'percentage' => 25.0 ),
+				'chains'     => array(
+					'posts:product@aucteeno_item' => array( 'label' => 'Lots', 'scope' => 'posts', 'mode' => 'permalink', 'state' => 'running', 'total' => 3590000, 'processed' => 504000, 'percentage' => 14.04 ),
+					'terms:category'              => array( 'label' => 'category', 'scope' => 'terms', 'mode' => 'permalink', 'state' => 'running', 'total' => null, 'processed' => 0, 'percentage' => 0.0 ),
+					'terms:aucteeno-location'     => array( 'label' => 'aucteeno-location', 'scope' => 'terms', 'mode' => 'permalink', 'state' => 'waiting', 'total' => null, 'processed' => 0, 'percentage' => 0.0 ),
 				),
 			)
 		);
 
-		$this->assertStringContainsString( '<strong>Posts</strong> — 14.04% (504,000 / 3,590,000)', $html );
-		$this->assertStringContainsString( '<strong>Terms</strong> — 25% (2,500 / 10,000)', $html );
+		$this->assertStringContainsString( '<strong>Lots</strong> <code>posts:product@aucteeno_item</code> — 14.04% (about 504,000 of 3,590,000)', $html );
+		$this->assertStringContainsString( '<strong>category</strong> <code>terms:category</code> — starting', $html );
+		$this->assertStringContainsString( '<strong>aucteeno-location</strong> <code>terms:aucteeno-location</code> — waiting', $html );
 		$this->assertStringContainsString( 'action=taseo_rescan&type=all', $html );
 		$this->assertStringContainsString( 'action=taseo_rescan&type=posts', $html );
 		$this->assertStringContainsString( 'action=taseo_rescan&type=terms', $html );
-		$this->assertStringContainsString( 'Rescan everything', $html );
 		$this->assertStringContainsString( 'Rescan posts', $html );
 		$this->assertStringContainsString( 'Rescan terms', $html );
 	}
@@ -636,11 +637,11 @@ class SettingsPageTest extends TestCase {
 	 */
 	public function test_general_tab_is_up_to_date_when_nothing_runs(): void {
 		$html = $this->render_general_html(
-			array( 'phase' => 'idle', 'total' => 0, 'processed' => 0, 'percentage' => 100.0, 'scopes' => array() )
+			array( 'phase' => 'idle', 'total' => 0, 'processed' => 0, 'percentage' => 100.0, 'chains' => array() )
 		);
 
 		$this->assertStringContainsString( '<strong>Up to date</strong>', $html );
-		$this->assertStringNotContainsString( '<strong>Posts</strong>', $html );
+		$this->assertStringNotContainsString( '<code>', $html );
 	}
 
 	/**

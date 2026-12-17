@@ -277,9 +277,10 @@ wp option patch insert taseo_settings verification_domains --format=json \
 	'{"brandtwo.test":{"verify_google":"brandtwo","verify_google_method":"file","analytics_ga4_id":"G-BRAND2E2E"}}' \
 	--path="$WP_DIR" --allow-root
 
-# Drain the Action Scheduler queue: the initial indexable backfill runs as two
-# chains of async actions, taseo_backfill_posts and taseo_backfill_terms (each
-# batch re-enqueues the next). Draining it here makes indexable rows and static sitemap chunk
+# Drain the Action Scheduler queue: the initial indexable backfill runs as one
+# chain of async actions per post type and taxonomy, on the hooks
+# taseo_backfill_posts and taseo_backfill_terms (each batch re-enqueues the
+# next; waiting chains start as others finish). Draining it here makes indexable rows and static sitemap chunk
 # files exist BEFORE any spec runs — otherwise the sitemap spec would race
 # WP-cron. Bounded loop: each pass runs everything currently due; the chain
 # for this tiny site is a handful of batches, 20 passes is generous.

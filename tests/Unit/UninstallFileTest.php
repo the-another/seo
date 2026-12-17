@@ -39,7 +39,10 @@ class UninstallFileTest extends TestCase {
 
 		global $wpdb;
 		$wpdb         = Mockery::mock( 'wpdb' );
-		$wpdb->prefix = 'wp_';
+		$wpdb->prefix  = 'wp_';
+		$wpdb->options = 'wp_options';
+		$wpdb->shouldReceive( 'esc_like' )->andReturnArg( 0 );
+		$wpdb->shouldReceive( 'prepare' )->andReturnUsing( static fn( string $sql, string $value ): string => str_replace( '%s', "'" . $value . "'", $sql ) );
 		$wpdb->shouldReceive( 'query' )->andReturnUsing(
 			function ( string $sql ) use ( &$dropped ): int {
 				$dropped[] = $sql;
@@ -49,6 +52,7 @@ class UninstallFileTest extends TestCase {
 
 		Functions\when( 'is_multisite' )->justReturn( false );
 		Functions\when( 'delete_option' )->justReturn( true );
+		Functions\when( 'wp_cache_delete' )->justReturn( true );
 		Functions\when( 'trailingslashit' )->alias( static fn( string $s ): string => rtrim( $s, '/' ) . '/' );
 		Functions\when( 'wp_upload_dir' )->justReturn(
 			array(

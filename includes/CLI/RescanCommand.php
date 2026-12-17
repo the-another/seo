@@ -16,11 +16,11 @@ use WP_CLI;
 /**
  * Class RescanCommand
  *
- * Dispatches the backfill chains that re-sync every post and term. Posts and
- * terms are separate chains (scopes) that run side by side; --type picks one
- * or both. What this adds over the admin buttons is a choice of mode,
- * resuming an interrupted chain, and the option to block until the chains
- * drain.
+ * Dispatches the backfill chains that re-sync posts and terms: one chain per
+ * post type (or per partition of one) and per taxonomy, up to three at a
+ * time. --type, --include and --exclude pick chains. What this adds over the
+ * admin buttons is that choice, the mode, resuming interrupted chains, and
+ * the option to block until the chains drain.
  *
  * @since 1.1.0
  */
@@ -34,12 +34,12 @@ class RescanCommand {
 	private const MODES = array( 'full', 'permalink' );
 
 	/**
-	 * Accepted --type values and the scopes each dispatches.
+	 * Accepted --type values and the selector each adds.
 	 *
 	 * @var array<string, array<int, string>>
 	 */
 	private const TYPES = array(
-		'all'   => IndexableBackfill::SCOPES,
+		'all'   => array(),
 		'posts' => array( IndexableBackfill::SCOPE_POSTS ),
 		'terms' => array( IndexableBackfill::SCOPE_TERMS ),
 	);
@@ -76,8 +76,7 @@ class RescanCommand {
 	 * ---
 	 *
 	 * [--type=<type>]
-	 * : Which data type to re-index. Posts and terms are separate chains that
-	 * run side by side.
+	 * : Which data type to re-index.
 	 * ---
 	 * default: all
 	 * options:
@@ -85,6 +84,14 @@ class RescanCommand {
 	 *   - posts
 	 *   - terms
 	 * ---
+	 *
+	 * [--include=<selectors>]
+	 * : Comma-separated chains to run, by post type or taxonomy name, chain
+	 * key (posts:product@aucteeno_item), or partition name. Combined with
+	 * --type, a chain must match both.
+	 *
+	 * [--exclude=<selectors>]
+	 * : Comma-separated chains to leave out, same selectors as --include.
 	 *
 	 * [--restart]
 	 * : Start from the first row even when an interrupted chain of the same
@@ -101,6 +108,10 @@ class RescanCommand {
 	 *
 	 *     # Only the terms (region hubs, auctioneer stores, ...).
 	 *     wp taseo rescan --type=terms
+	 *
+	 *     # One taxonomy; every post chain except lots.
+	 *     wp taseo rescan --include=aucteeno-location
+	 *     wp taseo rescan --type=posts --exclude=aucteeno_item
 	 *
 	 *     # Also fires taseo_permalinks_rebuilt on completion, which marks
 	 *     # every sitemap chunk dirty and re-triggers integrations listening
@@ -130,32 +141,46 @@ class RescanCommand {
 			function_exists( 'as_has_scheduled_action' ) && function_exists( 'as_enqueue_async_action' )
 		);
 
+		$include = self::selectors( $assoc_args['include'] ?? '' );
+		$exclude = self::selectors( $assoc_args['exclude'] ?? '' );
+		$scopes  = self::TYPES[ $type ];
+
+		if ( array() !== $scopes && array() !== $include ) {
+			// A chain must match --type and --include: run the included ones,
+			// then drop those of the other scope.
+			$exclude = array_merge( $exclude, array_diff( IndexableBackfill::SCOPES, $scopes ) );
+		} elseif ( array() !== $scopes ) {
+			$include = $scopes;
+		}
+
 		$restart = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'restart', false );
-		$results = $this->backfill->dispatch( $mode, ! $restart, self::TYPES[ $type ] );
-		$scopes  = $this->backfill->get_progress()['scopes'] ?? array();
+		$results = $this->backfill->dispatch( $mode, ! $restart, $include, $exclude );
+
+		if ( array() === $results ) {
+			WP_CLI::warning( 'No enabled post type or taxonomy matches; nothing dispatched.' );
+
+			return;
+		}
+
+		$chains  = $this->backfill->get_progress()['chains'] ?? array();
 		$started = array();
 
-		foreach ( $results as $scope => $result ) {
+		foreach ( $results as $key => $result ) {
 			if ( IndexableBackfill::DISPATCH_QUEUED === $result ) {
 				// dispatch() leaves a queued chain alone, so reporting a start
 				// would be a lie.
-				WP_CLI::warning( sprintf( 'The %s chain is already queued; not dispatched.', $scope ) );
+				WP_CLI::warning( sprintf( '%s is already running; not dispatched.', $key ) );
 				continue;
 			}
 
-			$started[] = $scope;
+			$started[] = $key;
 
 			if ( IndexableBackfill::DISPATCH_RESUMED === $result ) {
-				WP_CLI::success(
-					sprintf(
-						'Rescan of %s resumed in %s mode at %d%%. Pass --restart to start over.',
-						$scope,
-						$mode,
-						(int) ( $scopes[ $scope ]['percentage'] ?? 0 )
-					)
-				);
+				WP_CLI::success( sprintf( '%s resumed in %s mode at %d%%. Pass --restart to start over.', $key, $mode, (int) ( $chains[ $key ]['percentage'] ?? 0 ) ) );
+			} elseif ( IndexableBackfill::DISPATCH_WAITING === $result ) {
+				WP_CLI::success( sprintf( '%s queued in %s mode; it starts when a running chain finishes.', $key, $mode ) );
 			} else {
-				WP_CLI::success( sprintf( 'Rescan of %s dispatched in %s mode.', $scope, $mode ) );
+				WP_CLI::success( sprintf( '%s dispatched in %s mode.', $key, $mode ) );
 			}
 		}
 
@@ -169,12 +194,12 @@ class RescanCommand {
 			return;
 		}
 
-		// Only the chains this command started: --type=terms must not drive,
-		// or report on, a posts chain that happens to be running too.
+		// Only the hooks of the chains this command started (--type=terms
+		// must not drive a running posts chain), and only their progress.
 		$this->waiter->wait(
 			IndexableBackfill::GROUP,
 			fn(): int => $this->percentage_of( $started ),
-			array_map( array( IndexableBackfill::class, 'hook_for' ), $started )
+			array_values( array_unique( array_map( array( IndexableBackfill::class, 'hook_for' ), $started ) ) )
 		);
 
 		// The queue going quiet is not the work finishing. A failed backfill
@@ -204,21 +229,31 @@ class RescanCommand {
 	 * their rows processed, so it never counts a chain this command did not
 	 * start.
 	 *
-	 * @param array<int, string> $scopes Scopes this command dispatched.
+	 * @param array<int, string> $scopes Chain keys this command dispatched.
 	 * @return int
 	 */
 	private function percentage_of( array $scopes ): int {
-		$in_flight = array_intersect_key( $this->backfill->get_progress()['scopes'] ?? array(), array_flip( $scopes ) );
+		$in_flight = array_intersect_key( $this->backfill->get_progress()['chains'] ?? array(), array_flip( $scopes ) );
 
 		if ( array() === $in_flight ) {
 			return 100;
 		}
 
-		$total     = (int) array_sum( array_column( $in_flight, 'total' ) );
+		$total     = (int) array_sum( array_map( static fn( array $chain ): int => (int) $chain['total'], $in_flight ) );
 		$processed = (int) array_sum( array_column( $in_flight, 'processed' ) );
 
 		// A chain still in flight is not finished, whatever its count says
 		// (an empty or fully counted chain whose last batch has not run yet).
 		return $total > 0 ? min( 99, (int) floor( ( $processed / $total ) * 100 ) ) : 0;
+	}
+
+	/**
+	 * Parse a comma-separated selector list.
+	 *
+	 * @param mixed $value Flag value.
+	 * @return array<int, string>
+	 */
+	private static function selectors( $value ): array {
+		return array_values( array_filter( array_map( 'trim', explode( ',', (string) $value ) ) ) );
 	}
 }

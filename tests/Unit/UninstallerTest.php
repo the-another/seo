@@ -31,13 +31,18 @@ class UninstallerTest extends TestCase {
 
 		global $wpdb;
 		$wpdb         = Mockery::mock( 'wpdb' );
-		$wpdb->prefix = 'wp_';
+		$wpdb->prefix  = 'wp_';
+		$wpdb->options = 'wp_options';
+		$wpdb->shouldReceive( 'esc_like' )->andReturnUsing( static fn( string $text ): string => addcslashes( $text, '_%\\' ) );
+		$wpdb->shouldReceive( 'prepare' )->andReturnUsing( static fn( string $sql, string $value ): string => str_replace( '%s', "'" . $value . "'", $sql ) );
 		$wpdb->shouldReceive( 'query' )->andReturnUsing(
 			function ( string $sql ): int {
 				$this->calls[] = 'query:' . $sql;
 				return 0;
 			}
 		);
+
+		Functions\when( 'wp_cache_delete' )->justReturn( true );
 
 		Functions\when( 'delete_option' )->alias(
 			function ( string $option ): bool {
@@ -105,9 +110,8 @@ class UninstallerTest extends TestCase {
 
 		$this->assertSame(
 			array(
+				'taseo_backfill_chains',
 				'taseo_backfill_progress',
-				'taseo_backfill_progress_posts',
-				'taseo_backfill_progress_terms',
 				'taseo_db_version',
 				'taseo_needs_backfill',
 				'taseo_needs_rewrite_flush',
@@ -173,7 +177,7 @@ class UninstallerTest extends TestCase {
 
 		$this->assertNotEmpty( $declared, 'The option-constant scan found nothing; the regex has gone stale.' );
 
-		$torn_down = array_merge( Uninstaller::OPTIONS, self::TABLE_OWNED_OPTIONS );
+		$torn_down = array_merge( Uninstaller::OPTIONS, Uninstaller::OPTION_PREFIXES, self::TABLE_OWNED_OPTIONS );
 
 		foreach ( array_unique( $declared ) as $option ) {
 			$this->assertContains(
@@ -182,5 +186,14 @@ class UninstallerTest extends TestCase {
 				"{$option} is written by the plugin but survives uninstall. Add it to Uninstaller::OPTIONS."
 			);
 		}
+	}
+
+	public function test_uninstall_site_deletes_every_backfill_chain_option_by_prefix(): void {
+		Uninstaller::uninstall_site( $this->logging_storage() );
+
+		$this->assertContains(
+			"query:DELETE FROM wp_options WHERE option_name LIKE 'taseo\\_backfill\\_chain\\_%'",
+			$this->calls
+		);
 	}
 }

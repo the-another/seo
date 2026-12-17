@@ -400,18 +400,31 @@ class SettingsPage {
 		);
 		echo '<tr><th scope="row">' . esc_html__( 'Index status', 'the-another-seo' ) . '</th><td>';
 
-		if ( array() === ( $progress['scopes'] ?? array() ) ) {
+		if ( array() === ( $progress['chains'] ?? array() ) ) {
 			echo '<strong>' . esc_html__( 'Up to date', 'the-another-seo' ) . '</strong>';
 		} else {
 			$lines = array();
 
-			foreach ( $progress['scopes'] as $scope => $scope_progress ) {
+			foreach ( $progress['chains'] as $key => $chain ) {
+				if ( 'waiting' === $chain['state'] ) {
+					$status = __( 'waiting', 'the-another-seo' );
+				} elseif ( null === $chain['total'] ) {
+					$status = __( 'starting', 'the-another-seo' );
+				} else {
+					$status = sprintf(
+						/* translators: 1: percentage, 2: rows done (estimate), 3: rows in total. */
+						__( '%1$s%% (about %2$s of %3$s)', 'the-another-seo' ),
+						(string) $chain['percentage'],
+						number_format_i18n( (int) $chain['processed'] ),
+						number_format_i18n( (int) $chain['total'] )
+					);
+				}
+
 				$lines[] = sprintf(
-					'<strong>%s</strong> — %s%% (%s / %s)',
-					esc_html( self::scope_label( (string) $scope ) ),
-					esc_html( (string) $scope_progress['percentage'] ),
-					esc_html( number_format_i18n( (int) $scope_progress['processed'] ) ),
-					esc_html( number_format_i18n( (int) $scope_progress['total'] ) )
+					'<strong>%s</strong> <code>%s</code> — %s',
+					esc_html( (string) $chain['label'] ),
+					esc_html( (string) $key ),
+					esc_html( $status )
 				);
 			}
 
@@ -443,7 +456,7 @@ class SettingsPage {
 		}
 
 		echo '</p>';
-		echo '<p class="description">' . esc_html__( 'Posts and terms are re-indexed by separate chains that run side by side, so terms do not wait for every post.', 'the-another-seo' ) . '</p>';
+		echo '<p class="description">' . esc_html__( 'Each post type and each taxonomy is re-indexed by its own chain, a few at a time; the others wait their turn. Use wp taseo rescan --include for a single one.', 'the-another-seo' ) . '</p>';
 	}
 
 	/**
@@ -1534,12 +1547,12 @@ class SettingsPage {
 			return;
 		}
 
-		// Which chains: 'posts', 'terms', or both (the default, and anything
-		// unrecognised). Read only after verify_request() passed.
-		$type   = isset( $_GET['type'] ) ? sanitize_key( wp_unslash( $_GET['type'] ) ) : 'all'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- nonce checked in verify_request().
-		$scopes = in_array( $type, IndexableBackfill::SCOPES, true ) ? array( $type ) : IndexableBackfill::SCOPES;
+		// Which chains: every post chain, every term chain, or all (the
+		// default, and anything unrecognised). Read only after
+		// verify_request() passed.
+		$type = isset( $_GET['type'] ) ? sanitize_key( wp_unslash( $_GET['type'] ) ) : 'all'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- nonce checked in verify_request().
 
-		$this->backfill->dispatch( 'full', false, $scopes );
+		$this->backfill->dispatch( 'full', false, in_array( $type, IndexableBackfill::SCOPES, true ) ? array( $type ) : array() );
 
 		// phpcs:ignore WordPressVIPMinimum.Security.ExitAfterRedirect.NoExit -- conditional exit based on testability flag.
 		wp_safe_redirect( admin_url( 'options-general.php?page=taseo' ) );
