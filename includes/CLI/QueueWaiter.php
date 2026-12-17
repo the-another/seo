@@ -100,7 +100,12 @@ class QueueWaiter {
 
 		if ( array() !== $hooks ) {
 			foreach ( $hooks as $hook ) {
-				if ( $this->has_pending_action( array( 'group' => $group, 'hook' => $hook ) ) ) {
+				if ( $this->has_pending_action(
+					array(
+						'group' => $group,
+						'hook'  => $hook,
+					) 
+				) ) {
 					return true;
 				}
 			}
