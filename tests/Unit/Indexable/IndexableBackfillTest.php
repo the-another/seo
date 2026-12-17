@@ -443,6 +443,19 @@ class IndexableBackfillTest extends TestCase {
 		$this->assertSame( array(), $this->enqueued );
 	}
 
+	public function test_a_process_that_lost_the_migration_race_starts_nothing(): void {
+		// Another process deleted the old option between our read and our
+		// delete: delete_option() reports nothing removed, so this one must
+		// not create or queue a second set of chains.
+		$this->options[ IndexableBackfill::PROGRESS_OPTION ] = array( 'phase' => 'posts', 'last_id' => 500, 'mode' => 'full' );
+		Functions\when( 'delete_option' )->justReturn( false );
+
+		$this->assertFalse( $this->backfill->heal() );
+
+		$this->assertArrayNotHasKey( IndexableBackfill::POSTS_PROGRESS_OPTION, $this->options );
+		$this->assertSame( array(), $this->enqueued );
+	}
+
 	public function test_migration_keeps_a_scope_that_already_has_its_own_state(): void {
 		$this->options[ IndexableBackfill::PROGRESS_OPTION ]       = array( 'phase' => 'posts', 'last_id' => 500, 'mode' => 'full' );
 		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 77, 'mode' => 'full' );

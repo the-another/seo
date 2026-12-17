@@ -480,7 +480,13 @@ class IndexableBackfill {
 			return false;
 		}
 
-		delete_option( self::PROGRESS_OPTION );
+		// The delete is the claim. heal() runs on every worker (failure hooks,
+		// the sweep), so two processes can read the old option at once; only
+		// the one whose DELETE removed the row goes on, or both would start a
+		// posts chain over the same range.
+		if ( ! delete_option( self::PROGRESS_OPTION ) ) {
+			return false;
+		}
 
 		foreach ( self::legacy_states( $legacy ) as $scope => $state ) {
 			if ( null !== $this->get_state( $scope ) ) {
