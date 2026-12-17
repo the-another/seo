@@ -4,7 +4,7 @@ Tags: seo, open graph, schema, sitemap, breadcrumbs
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.3
-Stable tag: 1.6.1
+Stable tag: 1.7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -77,6 +77,9 @@ Deactivating is the reversible option: it stops the plugin and its scheduled job
 Reinstalling after a delete works fine — activation recreates the tables and the index rebuilds in the background, the same as a first install.
 
 == Changelog ==
+
+= 1.7.0 - 2026-12-17 =
+* Add: An admin view of the sitemaps. When you are logged in as an administrator, /sitemap.xml and every sitemap file are never cached for you, and each sitemap file is built fresh from the database, so you see exactly what it will contain after the next update instead of an older copy. Add `?taseo_source=file` to a sitemap file's address to see the stored file search engines get. Response headers show when each file was last written and whether it is waiting to be updated. Visitors and search engines see no change.
 
 = 1.6.1 - 2026-12-16 =
 * Fix: A rescan no longer stops for good when the server running it is restarted or replaced partway through, for example during a deploy. The rescan now picks itself up again from where it stopped, within a few minutes. If the same step keeps failing, it gives up after 5 tries instead of retrying forever.
