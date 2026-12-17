@@ -428,7 +428,13 @@ class IndexableBackfill {
 	 * A permalink rebuild is complete when no scope of it is still in flight,
 	 * so the last scope to finish fires taseo_permalinks_rebuilt. If both
 	 * finish at the same moment, both may fire it; the listeners mark files
-	 * dirty, so twice is harmless, and never is not possible.
+	 * dirty, so twice is harmless.
+	 *
+	 * The other scope's state has to be read fresh. This request loaded the
+	 * autoloaded options when it started, possibly before the other chain
+	 * finished on another worker; reading that stale copy would make both
+	 * chains wait for each other and the event would never fire. Chains end
+	 * rarely, so dropping the cached options here costs one reload.
 	 *
 	 * @param string $scope Scope.
 	 * @param string $mode  'full' or 'permalink'.
@@ -441,11 +447,14 @@ class IndexableBackfill {
 			return;
 		}
 
+		wp_cache_delete( 'alloptions', 'options' );
+
 		foreach ( self::SCOPES as $other ) {
 			if ( $other === $scope ) {
 				continue;
 			}
 
+			wp_cache_delete( self::option_for( $other ), 'options' );
 			$other_state = $this->get_state( $other );
 
 			if ( null !== $other_state && 'permalink' === ( $other_state['mode'] ?? null ) ) {

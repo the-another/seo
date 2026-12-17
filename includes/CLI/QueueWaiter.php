@@ -64,17 +64,21 @@ class QueueWaiter {
 	/**
 	 * Block until the group holds no pending actions.
 	 *
-	 * @param string   $group    Action Scheduler group.
-	 * @param callable $progress Returns completion percentage, 0-100.
+	 * With $hooks, only those hooks are run and waited for, so a command that
+	 * started one chain does not also drive another chain sharing the group.
+	 *
+	 * @param string             $group    Action Scheduler group.
+	 * @param callable           $progress Returns completion percentage, 0-100.
+	 * @param array<int, string> $hooks    Hooks to run and wait for; empty for the whole group.
 	 * @return void
 	 */
-	public function wait( string $group, callable $progress ): void {
+	public function wait( string $group, callable $progress, array $hooks = array() ): void {
 		$runner   = $this->runner ?? $this->default_runner();
 		$reporter = $this->reporter ?? $this->default_reporter();
 		$sleeper  = $this->sleeper ?? $this->default_sleeper();
 
-		while ( $this->has_pending( $group ) ) {
-			call_user_func( $runner, $group );
+		while ( $this->has_pending( $group, $hooks ) ) {
+			call_user_func( $runner, $group, $hooks );
 			call_user_func( $reporter, (int) call_user_func( $progress ), false );
 			call_user_func( $sleeper );
 		}
@@ -85,25 +89,49 @@ class QueueWaiter {
 	/**
 	 * Whether the group still holds pending actions.
 	 *
-	 * @param string $group Action Scheduler group.
+	 * @param string             $group Action Scheduler group.
+	 * @param array<int, string> $hooks Hooks to look for; empty for any.
 	 * @return bool True when work remains.
 	 */
-	private function has_pending( string $group ): bool {
+	private function has_pending( string $group, array $hooks = array() ): bool {
 		if ( ! function_exists( 'as_get_scheduled_actions' ) || ! function_exists( 'as_get_datetime_object' ) ) {
 			return false;
 		}
+
+		if ( array() !== $hooks ) {
+			foreach ( $hooks as $hook ) {
+				if ( $this->has_pending_action( array( 'group' => $group, 'hook' => $hook ) ) ) {
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		return $this->has_pending_action( array( 'group' => $group ) );
+	}
+
+	/**
+	 * Whether a due pending action matches the query.
+	 *
+	 * @param array<string, string> $query Group, and optionally hook.
+	 * @return bool
+	 */
+	private function has_pending_action( array $query ): bool {
 
 		// Only actions that are actually DUE count as work to wait for. Every
 		// group this plugin uses also carries SitemapSweeper's recurring
 		// action, whose next occurrence is permanently pending 300s in the
 		// future — without this filter the loop could never exit.
 		$pending = as_get_scheduled_actions(
-			array(
-				'group'        => $group,
-				'status'       => 'pending',
-				'date'         => as_get_datetime_object(),
-				'date_compare' => '<=',
-				'per_page'     => 1,
+			array_merge(
+				$query,
+				array(
+					'status'       => 'pending',
+					'date'         => as_get_datetime_object(),
+					'date_compare' => '<=',
+					'per_page'     => 1,
+				)
 			),
 			'ids'
 		);
@@ -117,9 +145,9 @@ class QueueWaiter {
 	 * @return callable Runner.
 	 */
 	private function default_runner(): callable {
-		return static function ( string $group ): void {
+		return static function ( string $group, array $hooks = array() ): void {
 			WP_CLI::runcommand(
-				'action-scheduler run --group=' . $group,
+				'action-scheduler run --group=' . $group . ( array() !== $hooks ? ' --hooks=' . implode( ',', $hooks ) : '' ),
 				array(
 					'launch'     => false,
 					'return'     => 'all',

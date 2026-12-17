@@ -41,6 +41,9 @@ class IndexableBackfillTest extends TestCase {
 	/** @var array<int, array{0: string, 1: array<string, string>}> Enqueued (hook, args). */
 	private array $enqueued = array();
 
+	/** @var array<int, string> Object-cache deletes, as group:key. */
+	private array $cache_deletes = array();
+
 	protected function setUp(): void {
 		parent::setUp();
 		Monkey\setUp();
@@ -86,6 +89,15 @@ class IndexableBackfillTest extends TestCase {
 				$this->queued[ $hook ] = true; // A pending action counts as scheduled, as in Action Scheduler.
 
 				return count( $this->enqueued );
+			}
+		);
+
+		$this->cache_deletes = array();
+		Functions\when( 'wp_cache_delete' )->alias(
+			function ( string $key, string $group ): bool {
+				$this->cache_deletes[] = $group . ':' . $key;
+
+				return true;
 			}
 		);
 
@@ -347,6 +359,23 @@ class IndexableBackfillTest extends TestCase {
 
 		// Posts finish last: the rebuild is complete.
 		$this->backfill->process_batch( IndexableBackfill::SCOPE_POSTS, 'permalink' );
+	}
+
+	public function test_a_finishing_permalink_scope_reads_the_other_scope_fresh(): void {
+		// Without dropping the cached options first, a worker that loaded them
+		// before the other chain finished would see it still in flight, and
+		// the rebuild event would never fire.
+		$this->options[ IndexableBackfill::TERMS_PROGRESS_OPTION ] = array( 'last_id' => 0, 'mode' => 'permalink' );
+		$this->wpdb->shouldReceive( 'get_results' )->andReturn( array() );
+
+		Actions\expectDone( 'taseo_permalinks_rebuilt' )->once();
+
+		$this->backfill->process_batch( IndexableBackfill::SCOPE_TERMS, 'permalink' );
+
+		$this->assertSame(
+			array( 'options:alloptions', 'options:' . IndexableBackfill::POSTS_PROGRESS_OPTION ),
+			$this->cache_deletes
+		);
 	}
 
 	public function test_a_full_chain_finishing_fires_nothing(): void {

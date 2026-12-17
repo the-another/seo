@@ -133,7 +133,7 @@ class RescanCommand {
 		$restart = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'restart', false );
 		$results = $this->backfill->dispatch( $mode, ! $restart, self::TYPES[ $type ] );
 		$scopes  = $this->backfill->get_progress()['scopes'] ?? array();
-		$started = 0;
+		$started = array();
 
 		foreach ( $results as $scope => $result ) {
 			if ( IndexableBackfill::DISPATCH_QUEUED === $result ) {
@@ -143,7 +143,7 @@ class RescanCommand {
 				continue;
 			}
 
-			++$started;
+			$started[] = $scope;
 
 			if ( IndexableBackfill::DISPATCH_RESUMED === $result ) {
 				WP_CLI::success(
@@ -159,7 +159,7 @@ class RescanCommand {
 			}
 		}
 
-		if ( 0 === $started ) {
+		if ( array() === $started ) {
 			return;
 		}
 
@@ -169,16 +169,19 @@ class RescanCommand {
 			return;
 		}
 
+		// Only the chains this command started: --type=terms must not drive,
+		// or report on, a posts chain that happens to be running too.
 		$this->waiter->wait(
 			IndexableBackfill::GROUP,
-			fn(): int => (int) $this->backfill->get_progress()['percentage']
+			fn(): int => $this->percentage_of( $started ),
+			array_map( array( IndexableBackfill::class, 'hook_for' ), $started )
 		);
 
 		// The queue going quiet is not the work finishing. A failed backfill
 		// action ends a chain with progress short, and wait() returns as
 		// soon as nothing is due — so the only honest completion signal is
 		// the progress figure itself.
-		$percentage = (int) $this->backfill->get_progress()['percentage'];
+		$percentage = $this->percentage_of( $started );
 
 		if ( $percentage < 100 ) {
 			WP_CLI::warning(
@@ -192,5 +195,30 @@ class RescanCommand {
 		}
 
 		WP_CLI::success( 'Rescan complete.' );
+	}
+
+	/**
+	 * Completion of the given scopes, 0-100.
+	 *
+	 * A scope no longer in flight is finished. The figure is the share of
+	 * their rows processed, so it never counts a chain this command did not
+	 * start.
+	 *
+	 * @param array<int, string> $scopes Scopes this command dispatched.
+	 * @return int
+	 */
+	private function percentage_of( array $scopes ): int {
+		$in_flight = array_intersect_key( $this->backfill->get_progress()['scopes'] ?? array(), array_flip( $scopes ) );
+
+		if ( array() === $in_flight ) {
+			return 100;
+		}
+
+		$total     = (int) array_sum( array_column( $in_flight, 'total' ) );
+		$processed = (int) array_sum( array_column( $in_flight, 'processed' ) );
+
+		// A chain still in flight is not finished, whatever its count says
+		// (an empty or fully counted chain whose last batch has not run yet).
+		return $total > 0 ? min( 99, (int) floor( ( $processed / $total ) * 100 ) ) : 0;
 	}
 }
