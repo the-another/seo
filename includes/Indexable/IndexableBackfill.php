@@ -956,7 +956,7 @@ class IndexableBackfill {
 	}
 
 	/**
-	 * term_taxonomy_ids of a partition's terms.
+	 * The term_taxonomy_ids of a partition's terms.
 	 *
 	 * @param array<string, mixed> $partition Partition.
 	 * @return array<int, int>
