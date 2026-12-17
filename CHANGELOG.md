@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The rescan/backfill runs one chain per subject: each enabled post type (`posts:<type>`) and each enabled taxonomy (`terms:<taxonomy>`), each with its own saved position, self-heal and progress. Before, one chain did every post and only then the terms, so on a large catalog the terms waited days. Up to 3 chains run at once (filter `taseo_backfill_max_concurrent`); the others wait and start as chains finish, so the backfill never holds every Action Scheduler worker. Starting and healing a chain is claimed with a compare-and-swap on its state option, so two workers can never run the same chain twice. `taseo_permalinks_rebuilt` fires when the last permalink-mode chain finishes. A chain started by an earlier version keeps its position: in its posts phase every post chain continues from it (post IDs share one sequence) and every term chain starts now; in its terms phase the term chains continue from it. Progress is estimated from each chain's position against a total counted once in its first batch, so the settings page no longer counts rows. ([#34](https://github.com/the-another/seo/issues/34))
+
+### Added
+
+- `taseo_backfill_partitions` filter: split one post type into several chains, each limited to posts with (`IN`) or without (`NOT IN`) given terms of a taxonomy. aucteeno-nexus uses it to rescan auctions, lots and other products separately. ([#34](https://github.com/the-another/seo/issues/34))
+- `wp taseo rescan --type=all|posts|terms`, `--include=<selectors>` and `--exclude=<selectors>` (post type, taxonomy, partition name or chain key), and "Rescan posts" / "Rescan terms" buttons next to "Rescan everything". The General tab lists every chain with its progress, or "waiting". ([#34](https://github.com/the-another/seo/issues/34))
+
 ## [1.7.0] - 2026-12-17
 
 ### Added

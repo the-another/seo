@@ -154,4 +154,38 @@ class QueueWaiterTest extends TestCase {
 		$this->assertArrayHasKey( 'date', $captured_args[0] );
 		$this->assertSame( '<=', $captured_args[0]['date_compare'] );
 	}
+
+	public function test_hooks_limit_both_the_run_and_the_pending_check(): void {
+		// --type=terms must not drive (or wait on) a posts chain sharing the
+		// group: the due-check asks per hook and the runner gets the hooks.
+		$captured_args = array();
+		$calls         = 0;
+
+		Monkey\Functions\when( 'as_get_datetime_object' )->justReturn( 'NOW' );
+		Monkey\Functions\when( 'as_get_scheduled_actions' )->alias(
+			static function ( array $args ) use ( &$captured_args, &$calls ): array {
+				$captured_args[] = $args;
+				++$calls;
+
+				// Due once, then drained.
+				return 1 === $calls ? array( 42 ) : array();
+			}
+		);
+
+		$runner_args = array();
+
+		$waiter = new QueueWaiter(
+			static function ( string $group, array $hooks = array() ) use ( &$runner_args ): void {
+				$runner_args[] = array( $group, $hooks );
+			},
+			static function ( int $percent, bool $done ): void {},
+			static function (): void {}
+		);
+
+		$waiter->wait( 'taseo', static fn(): int => 100, array( 'taseo_backfill_terms' ) );
+
+		$this->assertSame( array( array( 'taseo', array( 'taseo_backfill_terms' ) ) ), $runner_args );
+		$this->assertSame( 'taseo_backfill_terms', $captured_args[0]['hook'] );
+		$this->assertSame( 'taseo', $captured_args[0]['group'] );
+	}
 }

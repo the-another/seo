@@ -398,19 +398,77 @@ class SettingsPage {
 			esc_html__( 'Title separator', 'the-another-seo' ),
 			esc_attr( $this->settings->get_separator() )
 		);
-		printf(
-			'<tr><th scope="row">%s</th><td><strong>%s</strong> — %s%%</td></tr>',
-			esc_html__( 'Index status', 'the-another-seo' ),
-			esc_html( 'idle' === $progress['phase'] ? __( 'Up to date', 'the-another-seo' ) : $progress['phase'] ),
-			esc_html( (string) $progress['percentage'] )
-		);
+		echo '<tr><th scope="row">' . esc_html__( 'Index status', 'the-another-seo' ) . '</th><td>';
+
+		if ( array() === ( $progress['chains'] ?? array() ) ) {
+			echo '<strong>' . esc_html__( 'Up to date', 'the-another-seo' ) . '</strong>';
+		} else {
+			$lines = array();
+
+			foreach ( $progress['chains'] as $key => $chain ) {
+				if ( 'waiting' === $chain['state'] ) {
+					$status = __( 'waiting', 'the-another-seo' );
+				} elseif ( null === $chain['total'] ) {
+					$status = __( 'starting', 'the-another-seo' );
+				} else {
+					$status = sprintf(
+						/* translators: 1: percentage, 2: rows done (estimate), 3: rows in total. */
+						__( '%1$s%% (about %2$s of %3$s)', 'the-another-seo' ),
+						(string) $chain['percentage'],
+						number_format_i18n( (int) $chain['processed'] ),
+						number_format_i18n( (int) $chain['total'] )
+					);
+				}
+
+				$lines[] = sprintf(
+					'<strong>%s</strong> <code>%s</code> — %s',
+					esc_html( (string) $chain['label'] ),
+					esc_html( (string) $key ),
+					esc_html( $status )
+				);
+			}
+
+			echo implode( '<br />', $lines ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- every part escaped above.
+		}
+
+		echo '</td></tr>';
 		echo '</table>';
 
-		printf(
-			'<p><a href="%s" class="button">%s</a></p>',
-			esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=taseo_rescan' ), 'taseo_save_settings', 'taseo_settings_nonce' ) ),
-			esc_html__( 'Rescan everything', 'the-another-seo' )
-		);
+		echo '<p>';
+
+		foreach ( array( 'all', IndexableBackfill::SCOPE_POSTS, IndexableBackfill::SCOPE_TERMS ) as $type ) {
+			printf(
+				'<a href="%s" class="button">%s</a> ',
+				esc_url(
+					wp_nonce_url(
+						add_query_arg( 'type', $type, admin_url( 'admin-post.php?action=taseo_rescan' ) ),
+						'taseo_save_settings',
+						'taseo_settings_nonce'
+					)
+				),
+				esc_html(
+					'all' === $type
+						? __( 'Rescan everything', 'the-another-seo' )
+						/* translators: %s: data type, "Posts" or "Terms". */
+						: sprintf( __( 'Rescan %s', 'the-another-seo' ), strtolower( self::scope_label( $type ) ) )
+				)
+			);
+		}
+
+		echo '</p>';
+		echo '<p class="description">' . esc_html__( 'Each post type and each taxonomy is re-indexed by its own chain, a few at a time; the others wait their turn. Use wp taseo rescan --include for a single one.', 'the-another-seo' ) . '</p>';
+	}
+
+	/**
+	 * Display name of a backfill scope.
+	 *
+	 * @param string $scope Scope.
+	 * @return string
+	 */
+	private static function scope_label( string $scope ): string {
+		return IndexableBackfill::SCOPE_TERMS === $scope
+			? __( 'Terms', 'the-another-seo' )
+			: __( 'Posts', 'the-another-seo' );
 	}
 
 	/**
@@ -1489,7 +1547,12 @@ class SettingsPage {
 			return;
 		}
 
-		$this->backfill->dispatch( 'full' );
+		// Which chains: every post chain, every term chain, or all (the
+		// default, and anything unrecognised). Read only after
+		// verify_request() passed.
+		$type = isset( $_GET['type'] ) ? sanitize_key( wp_unslash( $_GET['type'] ) ) : 'all'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- nonce checked in verify_request().
+
+		$this->backfill->dispatch( 'full', false, in_array( $type, IndexableBackfill::SCOPES, true ) ? array( $type ) : array() );
 
 		// phpcs:ignore WordPressVIPMinimum.Security.ExitAfterRedirect.NoExit -- conditional exit based on testability flag.
 		wp_safe_redirect( admin_url( 'options-general.php?page=taseo' ) );
