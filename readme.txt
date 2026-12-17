@@ -4,7 +4,7 @@ Tags: seo, open graph, schema, sitemap, breadcrumbs
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.3
-Stable tag: 1.7.0
+Stable tag: 1.8.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -77,6 +77,13 @@ Deactivating is the reversible option: it stops the plugin and its scheduled job
 Reinstalling after a delete works fine — activation recreates the tables and the index rebuilds in the background, the same as a first install.
 
 == Changelog ==
+
+
+= 1.8.0 - 2026-12-17 =
+* Tweak: A rescan now runs one job per post type and per taxonomy, a few at a time, instead of one job that did every post before any term. On a large site the terms (region pages, auctioneers) no longer wait days behind the posts. A plugin can split one post type further, for example auctions and lots, so they run side by side.
+* Add: `wp taseo rescan --type=all|posts|terms`, `--include` and `--exclude` to rescan one post type, taxonomy or split; "Rescan posts" and "Rescan terms" buttons; and a progress line per job on the General tab.
+* Add: `taseo_backfill_partitions` filter to split a post type's rescan by taxonomy terms, and `taseo_backfill_max_concurrent` to change how many jobs run at once (default 3).
+* Tweak: A rescan already running when you upgrade carries on from where it was.
 
 = 1.7.0 - 2026-12-17 =
 * Add: An admin view of the sitemaps. When you are logged in as an administrator, /sitemap.xml and every sitemap file are never cached for you, and each sitemap file is built fresh from the database, so you see exactly what it will contain after the next update instead of an older copy. Add `?taseo_source=file` to a sitemap file's address to see the stored file search engines get. Response headers show when each file was last written and whether it is waiting to be updated. Visitors and search engines see no change.
