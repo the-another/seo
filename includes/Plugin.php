@@ -224,7 +224,8 @@ class Plugin {
 			fn( Container $c ) => new SitemapServer(
 				$c->get( 'sitemap_file_repository' ),
 				$c->get( 'sitemap_storage' ),
-				$c->get( 'settings' )
+				$c->get( 'settings' ),
+				$c->get( 'sitemap_file_writer' )
 			)
 		);
 		$c->register( 'sitemap_families', fn() => new SitemapFamilies() );

@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- An admin sitemap preview. A logged-in admin (`manage_options`, filterable through `taseo_sitemap_admin_preview`) who opens `/sitemap.xml` or a chunk gets a response nothing caches (`no-store`, LiteSpeed no-cache, never a 304), and each chunk rendered live from the database, i.e. what its file will hold after the next sweep. `?taseo_source=file` shows the stored file instead. `X-TASEO-Sitemap-Source`, `X-TASEO-Sitemap-Generated-At` and `X-TASEO-Sitemap-Dirty` say where a chunk stands; the index carries `X-TASEO-Sitemap-Dirty-Chunks`. The Apache static-serve rule now lets logged-in requests through to WordPress. Visitors and crawlers are unchanged. ([#31](https://github.com/the-another/seo/issues/31))
+
 ## [1.6.1] - 2026-12-16
 
 ### Fixed

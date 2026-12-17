@@ -56,16 +56,40 @@ class SitemapServer {
 	public const PATTERN_CHUNK = SitemapStorage::CHUNK_NAME_PATTERN;
 
 	/**
+	 * Query arg an admin adds to a chunk URL to see the stored file instead
+	 * of the live render (`?taseo_source=file`).
+	 *
+	 * @since 1.7.0
+	 *
+	 * @var string
+	 */
+	public const PREVIEW_SOURCE_ARG = 'taseo_source';
+
+	/**
+	 * Whether the request being served is an admin preview.
+	 *
+	 * Set once per request by maybe_serve(). An admin preview is never cached
+	 * anywhere and, for chunks, renders live from the database by default.
+	 *
+	 * @var bool
+	 */
+	private bool $preview = false;
+
+	/**
 	 * Constructor.
 	 *
-	 * @param SitemapFileRepository $files    Registry repository.
-	 * @param SitemapStorage        $storage  Storage seam (path/name helpers, existence, streaming).
-	 * @param Settings              $settings Settings.
+	 * @param SitemapFileRepository  $files    Registry repository.
+	 * @param SitemapStorage         $storage  Storage seam (path/name helpers, existence, streaming).
+	 * @param Settings               $settings Settings.
+	 * @param SitemapFileWriter|null $writer  Writer, for the admin preview's
+	 *                                        live render. Without it the
+	 *                                        preview serves the stored file.
 	 */
 	public function __construct(
 		private readonly SitemapFileRepository $files,
 		private readonly SitemapStorage $storage,
-		private readonly Settings $settings
+		private readonly Settings $settings,
+		private readonly ?SitemapFileWriter $writer = null
 	) {
 	}
 
@@ -140,12 +164,20 @@ class SitemapServer {
 			return;
 		}
 
+		$this->preview = $this->is_admin_preview();
+
 		if ( 'index' === $kind ) {
 			status_header( 200 );
 			$this->send_xml_headers();
 			// The index is the one response with no subtype of its own, so
 			// it takes the global value rather than a per-type override.
 			$this->send_cache_control( $this->settings->get_sitemap_cache_ttl() );
+
+			if ( $this->preview ) {
+				// The index itself is always live; what an admin cannot see
+				// from it is how many chunk files still wait for the sweep.
+				$this->send_header( 'X-TASEO-Sitemap-Dirty-Chunks: ' . $this->files->count_dirty() );
+			}
 			echo $this->filter_xml( $this->render_root_index() ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML document; every value escaped during rendering.
 		} elseif ( 'chunk' === $kind ) {
 			$this->serve_chunk();
@@ -238,7 +270,17 @@ class SitemapServer {
 		$generated_at = $this->files->is_listable( $row ) ? (string) $row['generated_at'] : null;
 		$ttl          = $this->settings->get_sitemap_cache_ttl_for( $subtype );
 
-		if ( null !== $generated_at && $this->is_unmodified_since( $generated_at ) ) {
+		if ( $this->preview ) {
+			$this->send_preview_state_headers( $subtype, $row );
+
+			if ( $this->is_live_render( $subtype, $row ) ) {
+				$this->serve_live_chunk( $row );
+
+				return;
+			}
+		}
+
+		if ( ! $this->preview && null !== $generated_at && $this->is_unmodified_since( $generated_at ) ) {
 			// The crawler already holds exactly this file. Answering from the
 			// row alone is the whole point: no bucket round trip, and none of
 			// the up-to-a-megabyte body. Chunk files settle under append-only
@@ -290,6 +332,129 @@ class SitemapServer {
 	}
 
 	/**
+	 * Serve a chunk rendered live from the database to an admin.
+	 *
+	 * Shows what the chunk's file will contain after its next sweep, so a
+	 * rescan or an edit can be checked without waiting for the sweep. Status
+	 * codes match the file path: 410 for a tombstoned chunk, 404 for a chunk
+	 * with no renderable members.
+	 *
+	 * @since 1.7.0
+	 *
+	 * @param array<string, mixed> $row Registry row.
+	 * @return void
+	 */
+	private function serve_live_chunk( array $row ): void {
+		$xml = null === $this->writer ? null : $this->writer->render_live( $row );
+
+		if ( null === $xml ) {
+			status_header( 0 === (int) ( $row['link_count'] ?? 0 ) ? 410 : 404 );
+
+			return;
+		}
+
+		status_header( 200 );
+		$this->send_xml_headers();
+		$this->send_cache_control( 0 );
+		echo $this->filter_xml( $xml ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML document; every value escaped during rendering.
+	}
+
+	/**
+	 * Headers that tell an admin where a chunk stands.
+	 *
+	 * - X-TASEO-Sitemap-Source: `live` (rendered from the database now) or
+	 *   `file` (the stored file, what crawlers get).
+	 * - X-TASEO-Sitemap-Generated-At: when the sweep last wrote the file, GMT,
+	 *   or `none` when it has never been written.
+	 * - X-TASEO-Sitemap-Dirty: 1 when the file is waiting for the sweep, so
+	 *   the live render and the file may differ.
+	 *
+	 * @since 1.7.0
+	 *
+	 * @param string                    $subtype Chunk subtype.
+	 * @param array<string, mixed>|null $row     Registry row, or null when the chunk is unknown.
+	 * @return void
+	 */
+	private function send_preview_state_headers( string $subtype, ?array $row ): void {
+		$live = $this->is_live_render( $subtype, $row );
+
+		$this->send_header( 'X-TASEO-Sitemap-Source: ' . ( $live ? 'live' : 'file' ) );
+
+		if ( null === $row ) {
+			return;
+		}
+
+		$generated_at = empty( $row['generated_at'] ) ? 'none' : (string) $row['generated_at'];
+
+		$this->send_header( 'X-TASEO-Sitemap-Generated-At: ' . $generated_at );
+		$this->send_header( 'X-TASEO-Sitemap-Dirty: ' . ( empty( $row['is_dirty'] ) ? '0' : '1' ) );
+	}
+
+	/**
+	 * Whether an admin preview of this chunk renders live from the database.
+	 *
+	 * Not for an unknown chunk, not without a writer, not when the admin
+	 * asked for the stored file, and not for a disabled family: a disabled
+	 * family is not served to anyone, so the preview must not pretend it is.
+	 *
+	 * @since 1.7.0
+	 *
+	 * @param string                    $subtype Chunk subtype.
+	 * @param array<string, mixed>|null $row     Registry row.
+	 * @return bool True to render live.
+	 */
+	private function is_live_render( string $subtype, ?array $row ): bool {
+		return null !== $row
+			&& null !== $this->writer
+			&& ! $this->is_file_source_requested()
+			&& $this->settings->is_sitemap_family_enabled( $subtype );
+	}
+
+	/**
+	 * Whether the current request is an admin checking the sitemap.
+	 *
+	 * A logged-in user who can manage options. Filterable so a site can widen
+	 * or narrow who sees the uncached, live view.
+	 *
+	 * @since 1.7.0
+	 *
+	 * @return bool True for an admin preview.
+	 */
+	private function is_admin_preview(): bool {
+		$is_preview = is_user_logged_in() && current_user_can( 'manage_options' );
+
+		/**
+		 * Filters whether a sitemap request is an admin preview.
+		 *
+		 * An admin preview is never cached (no-store, LiteSpeed no-cache, no
+		 * 304) and renders chunks live from the database unless
+		 * `?taseo_source=file` asks for the stored file.
+		 *
+		 * @since 1.7.0
+		 *
+		 * @param bool $is_preview Whether the request is an admin preview.
+		 */
+		return (bool) apply_filters( 'taseo_sitemap_admin_preview', $is_preview );
+	}
+
+	/**
+	 * Whether an admin asked for the stored file instead of the live render.
+	 *
+	 * @since 1.7.0
+	 *
+	 * @return bool True for `?taseo_source=file`.
+	 */
+	private function is_file_source_requested(): bool {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only view switch on a public document.
+		if ( ! isset( $_GET[ self::PREVIEW_SOURCE_ARG ] ) ) {
+			return false;
+		}
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only view switch on a public document.
+		return 'file' === sanitize_key( wp_unslash( (string) $_GET[ self::PREVIEW_SOURCE_ARG ] ) );
+	}
+
+	/**
 	 * Whether the request already holds the version of a chunk written at
 	 * this timestamp.
 	 *
@@ -336,7 +501,22 @@ class SitemapServer {
 	 * @return void
 	 */
 	private function send_cache_control( int $ttl ): void {
-		header( 'Cache-Control: public, max-age=' . max( 0, $ttl ) );
+		if ( $this->preview ) {
+			// An admin preview must show the state right now: nothing may
+			// store it, and LiteSpeed's page cache is told to skip it too.
+			$this->send_header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private' );
+			$this->send_header( 'Pragma: no-cache' );
+
+			/**
+			 * Tells LiteSpeed Cache not to cache this response. A no-op
+			 * without the LiteSpeed Cache plugin.
+			 */
+			do_action( 'litespeed_control_set_nocache', 'taseo admin sitemap preview' );
+
+			return;
+		}
+
+		$this->send_header( 'Cache-Control: public, max-age=' . max( 0, $ttl ) );
 	}
 
 	/**
@@ -361,7 +541,7 @@ class SitemapServer {
 			return;
 		}
 
-		header( 'Last-Modified: ' . gmdate( 'D, d M Y H:i:s', $timestamp ) . ' GMT' );
+		$this->send_header( 'Last-Modified: ' . gmdate( 'D, d M Y H:i:s', $timestamp ) . ' GMT' );
 	}
 
 	/**
@@ -414,8 +594,23 @@ class SitemapServer {
 	 * @return void
 	 */
 	private function send_xml_headers(): void {
-		header( 'Content-Type: application/xml; charset=UTF-8' );
-		header( 'X-Robots-Tag: noindex' );
+		$this->send_header( 'Content-Type: application/xml; charset=UTF-8' );
+		$this->send_header( 'X-Robots-Tag: noindex' );
+	}
+
+	/**
+	 * Send one response header.
+	 *
+	 * The single place this class calls header(), so tests can record what
+	 * a response would carry.
+	 *
+	 * @since 1.7.0
+	 *
+	 * @param string $header Header line.
+	 * @return void
+	 */
+	protected function send_header( string $header ): void {
+		header( $header );
 	}
 
 	/**
@@ -481,6 +676,9 @@ class SitemapServer {
 			$snippet .= 'RewriteCond %{HTTP_HOST} ^(?:www\.)?' . preg_quote( $host, '#' ) . '(?::\d+)?$ [NC]' . "\n";
 		}
 
+		// A logged-in request always reaches WordPress, so an admin preview
+		// (uncached, live render) is never answered by the raw file instead.
+		$snippet .= 'RewriteCond %{HTTP_COOKIE} !wordpress_logged_in_ [NC]' . "\n";
 		$snippet .= 'RewriteCond %{DOCUMENT_ROOT}' . $directory . '/$1-sitemap-$2.xml -f' . "\n";
 		$snippet .= 'RewriteRule ' . self::PATTERN_CHUNK . ' ' . $directory . '/$1-sitemap-$2.xml [L]' . "\n";
 		$snippet .= "</IfModule>\n";
