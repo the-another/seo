@@ -4,7 +4,7 @@ Tags: seo, open graph, schema, sitemap, breadcrumbs
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.3
-Stable tag: 1.8.0
+Stable tag: 1.9.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,10 @@ Reinstalling after a delete works fine — activation recreates the tables and t
 
 == Changelog ==
 
+= 1.9.0 - 2026-12-17 =
+* Add: `taseo_sitemap_slugs` filter to give a sitemap family a different public file name, for example `auctioneer-sitemap-1.xml` instead of `vendor_store-sitemap-1.xml`. The family's settings and data keep their key.
+* Tweak: A renamed family's old sitemap address redirects (301) to the new one on the same domain, and its old files are removed.
+* Tweak: A sitemap file the index lists but that has not been written yet is built from the database instead of answering 404, cached for at most 5 minutes.
 
 = 1.8.0 - 2026-12-17 =
 * Tweak: A rescan now runs one job per post type and per taxonomy, a few at a time, instead of one job that did every post before any term. On a large site the terms (region pages, auctioneers) no longer wait days behind the posts. A plugin can split one post type further, for example auctions and lots, so they run side by side.

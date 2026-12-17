@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-17
+
 ### Added
 
 - `taseo_sitemap_slugs` filter: give a sitemap family a public file name without renaming its key. It takes a map of subtype key to slug, for example `array( 'vendor_store' => 'auctioneer' )`, and the family's files become `auctioneer-sitemap-{n}.xml` while its rows, settings and filters keep the key. An invalid entry is dropped and its family keeps its key name: a slug outside `[a-z0-9_-]`, one already taken, or another mapped family's key. ([#37](https://github.com/the-another/seo/issues/37))
@@ -197,7 +199,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Breadcrumbs block.
 - Chunked static XML sitemaps.
 
-[Unreleased]: https://github.com/the-another/seo/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/the-another/seo/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/the-another/seo/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/the-another/seo/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/the-another/seo/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/the-another/seo/compare/v1.6.0...v1.6.1
