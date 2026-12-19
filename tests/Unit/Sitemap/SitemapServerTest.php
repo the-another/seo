@@ -1303,6 +1303,60 @@ class SitemapServerTest extends TestCase {
 		$this->assertContains( 'Cache-Control: public, max-age=3600', $response['headers'] );
 	}
 
+	public function test_two_hosts_get_different_index_etags_and_no_cross_host_304(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->storage->shouldReceive( 'get_file_name' )->andReturn( 'page-sitemap-1.xml' );
+		$this->files->shouldReceive( 'get_all_chunks' )->andReturn(
+			array(
+				array( 'object_subtype' => 'page', 'chunk_number' => '1', 'link_count' => '10', 'last_modified' => null, 'generated_at' => '2026-07-03 09:00:00' ),
+			)
+		);
+		Functions\when( 'get_query_var' )->alias( fn( string $var ): string => 'taseo_sitemap' === $var ? 'index' : '' );
+		Functions\when( 'apply_filters' )->alias(
+			static fn( string $hook, $value ) => 'taseo_sitemap_xml' === $hook
+				? str_replace( 'example.com', $_SERVER['HTTP_HOST'] ?? 'example.com', $value )
+				: $value
+		);
+
+		$_SERVER['HTTP_HOST'] = 'example.com';
+		$main                 = $this->etag_of( $this->serve() );
+		$_SERVER['HTTP_HOST'] = 'brand.test';
+		$response             = $this->serve( array( 'HTTP_IF_NONE_MATCH' => $main ) );
+
+		$this->assertSame( array( 200 ), $response['status'] );
+		$this->assertNotSame( $main, $this->etag_of( $response ) );
+	}
+
+	public function test_without_a_subscriber_an_etag_outranks_the_date(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->request_chunk();
+		$this->files->shouldReceive( 'get_by_subtype_and_number' )->andReturn(
+			array( 'link_count' => '10', 'generated_at' => '2026-07-03 09:00:00' )
+		);
+		$this->storage->shouldReceive( 'exists' )->once()->andReturn( true );
+		$this->storage->shouldReceive( 'stream' )->once();
+
+		$response = $this->serve(
+			array(
+				'HTTP_IF_NONE_MATCH'     => '"other"',
+				'HTTP_IF_MODIFIED_SINCE' => 'Fri, 03 Jul 2026 09:00:00 GMT',
+			)
+		);
+
+		$this->assertSame( array( 200 ), $response['status'] );
+	}
+
+	public function test_a_compression_suffixed_etag_matches_and_304_is_still_xml(): void {
+		$this->one_stored_chunk_rewritten_per_host();
+		$_SERVER['HTTP_HOST'] = 'brand.test';
+		$etag                 = $this->etag_of( $this->serve() );
+
+		$response = $this->serve( array( 'HTTP_IF_NONE_MATCH' => substr( $etag, 0, -1 ) . '-gzip"' ) );
+
+		$this->assertSame( array( 304 ), $response['status'] );
+		$this->assertContains( 'Content-Type: application/xml; charset=UTF-8', $response['headers'] );
+	}
+
 	public function test_a_shorter_cache_setting_still_applies_to_the_index(): void {
 		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
 		$this->settings->shouldReceive( 'get_sitemap_cache_ttl' )->andReturn( 0 );

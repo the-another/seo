@@ -341,7 +341,9 @@ class SitemapServer {
 		// request's document looks like, so it is decided in send_document().
 		$has_egress_filter = has_filter( 'taseo_sitemap_xml' );
 
-		if ( ! $this->preview && ! $has_egress_filter && null !== $generated_at && $this->is_unmodified_since( $generated_at ) ) {
+		// If-None-Match outranks the date (RFC 9110), so a request carrying one
+		// goes on to where the document's tag is compared.
+		if ( ! $this->preview && ! $has_egress_filter && ! isset( $_SERVER['HTTP_IF_NONE_MATCH'] ) && null !== $generated_at && $this->is_unmodified_since( $generated_at ) ) {
 			// The crawler already holds exactly this file. Answering from the
 			// row alone is the whole point: no bucket round trip, and none of
 			// the up-to-a-megabyte body. Chunk files settle under append-only
@@ -438,9 +440,8 @@ class SitemapServer {
 
 		status_header( $unchanged ? 304 : 200 );
 
-		if ( ! $unchanged ) {
-			$this->send_xml_headers();
-		}
+		// On the 304 too, or PHP's default text/html goes out with it.
+		$this->send_xml_headers();
 
 		if ( null !== $etag ) {
 			$this->send_header( 'ETag: ' . $etag );
@@ -475,6 +476,9 @@ class SitemapServer {
 			if ( str_starts_with( $candidate, 'W/' ) ) {
 				$candidate = substr( $candidate, 2 );
 			}
+
+			// Apache marks a compressed copy inside the quotes.
+			$candidate = (string) preg_replace( '/-(gzip|br)"$/', '"', $candidate );
 
 			if ( $candidate === $etag ) {
 				return true;
