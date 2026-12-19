@@ -573,7 +573,11 @@ class SettingsPage {
 			}
 		}
 
-		return $all;
+		// Groups exist only as file subtypes (`taseo_sitemap_group`).
+		return $this->sitemap_files->with_split_subtypes(
+			$all,
+			fn( string $key ): string => $this->settings->settings_subtype( '', $key )
+		);
 	}
 
 	/**
@@ -1053,7 +1057,11 @@ class SettingsPage {
 		// A disabled family's chunks are suspended (permanently dirty via
 		// SitemapFileRepository::suspend_subtype_chunks()), so without this
 		// exclusion the dirty count would include a figure that never drains.
-		$status = $this->sitemap_files->get_status_summary( $this->settings->get_disabled_sitemap_families() );
+		$disabled = $this->sitemap_files->with_split_subtypes(
+			$this->settings->get_disabled_sitemap_families(),
+			fn( string $subtype ): string => $this->settings->settings_subtype( '', $subtype )
+		);
+		$status   = $this->sitemap_files->get_status_summary( $disabled );
 
 		echo '<table class="form-table">';
 		printf(

@@ -112,7 +112,11 @@ class StatusCommand {
 		// The disabled list has to be passed through exactly as the Sitemap
 		// tab does: a disabled family's chunks are permanently dirty, so a
 		// dirty count that includes them never reaches zero.
-		$status = $this->files->get_status_summary( $this->settings->get_disabled_sitemap_families() );
+		$disabled = $this->files->with_split_subtypes(
+			$this->settings->get_disabled_sitemap_families(),
+			fn( string $subtype ): string => $this->settings->settings_subtype( '', $subtype )
+		);
+		$status   = $this->files->get_status_summary( $disabled );
 
 		$subtypes = array();
 

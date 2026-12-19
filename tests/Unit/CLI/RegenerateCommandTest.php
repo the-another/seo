@@ -33,6 +33,7 @@ class RegenerateCommandTest extends TestCase {
 
 		$this->sweeper  = Mockery::mock( SitemapSweeper::class );
 		$this->files    = Mockery::mock( SitemapFileRepository::class );
+		$this->files->shouldReceive( 'with_split_subtypes' )->andReturnArg( 0 )->byDefault();
 		$this->storage  = Mockery::mock( SitemapStorage::class );
 		$this->settings = Mockery::mock( Settings::class );
 		$this->waiter   = Mockery::mock( QueueWaiter::class );

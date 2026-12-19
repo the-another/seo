@@ -89,6 +89,7 @@ class SettingsPageTest extends TestCase {
 		Functions\when( 'is_object_in_taxonomy' )->justReturn( true );
 
 		$this->sitemap_files      = Mockery::mock( SitemapFileRepository::class );
+		$this->sitemap_files->shouldReceive( 'with_split_subtypes' )->andReturnArg( 0 )->byDefault();
 		$this->sitemap_storage    = Mockery::mock( SitemapStorage::class );
 		$this->sitemap_sweeper    = Mockery::mock( SitemapSweeper::class );
 		$this->template_variables = new TemplateVariables( new PostSubtypes() );

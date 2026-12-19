@@ -193,6 +193,15 @@ class MetaOutputTest extends TestCase {
 		$term['row']       = array( 'canonical_url' => 'https://example.com/chosen/' );
 		$this->assertSame( 'https://example.com/chosen/', $this->output->resolve_canonical( $term ) );
 
+		// A custom page may borrow another listing's address: not paged.
+		$custom = array_merge( $term, array( 'object_type' => 'custom_page', 'row' => null ) );
+		$this->assertSame( 'https://example.com/c/coins/', $this->output->resolve_canonical( $custom ) );
+
+		// A permalink with a query takes the page as a query argument.
+		Functions\when( 'add_query_arg' )->alias( static fn( $key, $value, $url ) => "{$url}&{$key}={$value}" );
+		$query = array_merge( $term, array( 'object_id' => 9, 'row' => null, 'permalink' => 'https://example.com/?tax=coins' ) );
+		$this->assertSame( 'https://example.com/?tax=coins&paged=2', $this->output->resolve_canonical( $query ) );
+
 		// A single post's page splits are not listing pages.
 		$this->assertSame(
 			'https://example.com/product/vintage-watch/',

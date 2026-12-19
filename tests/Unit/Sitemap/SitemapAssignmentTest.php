@@ -58,7 +58,7 @@ class SitemapAssignmentTest extends TestCase {
 			->once()
 			->with(
 				Mockery::on(
-					fn( string $sql ): bool => str_contains( $sql, 'SELECT id, is_indexable, sitemap_file_id' )
+					fn( string $sql ): bool => str_contains( $sql, 'SELECT i.id, i.is_indexable, i.sitemap_file_id' )
 						&& str_contains( $sql, 'FROM wp_taseo_indexables' )
 				),
 				$object_type,
@@ -70,13 +70,11 @@ class SitemapAssignmentTest extends TestCase {
 	}
 
 	public function test_a_row_whose_group_moved_changes_files(): void {
-		add_filter( 'taseo_sitemap_group', '__return_empty_string' );
 		Filters\expectApplied( 'taseo_sitemap_group' )->andReturn( 'category__farm' );
 		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
 		$this->settings->shouldReceive( 'get_sitemap_max_links' )->andReturn( 1000 );
-		$this->stub_indexable_row( array( 'id' => '9', 'is_indexable' => '1', 'sitemap_file_id' => '3' ), 'term', 'category', 7 );
+		$this->stub_indexable_row( array( 'id' => '9', 'is_indexable' => '1', 'sitemap_file_id' => '3', 'chunk_subtype' => 'category' ), 'term', 'category', 7 );
 
-		$this->files->shouldReceive( 'get' )->with( 3 )->andReturn( array( 'id' => '3', 'object_subtype' => 'category' ) );
 		$this->files->shouldReceive( 'release_slot' )->once()->with( 3 )->andReturn( 5 );
 		$this->files->shouldReceive( 'find_open_tail_chunk' )->once()->with( 'category__farm', 1000 )->andReturn( array( 'id' => '4' ) );
 		$this->files->shouldReceive( 'claim_slot' )->once()->with( 4, 1000 )->andReturn( true );

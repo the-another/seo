@@ -160,8 +160,12 @@ class MetaOutput {
 	private function paged_url( array $ctx ): string {
 		$url = (string) $ctx['permalink'];
 
-		// A single post's own page splits are not listing pages.
-		if ( '' === $url || 'post' === ( $ctx['object_type'] ?? '' ) ) {
+		// Only listings whose pages hang off this URL: a custom page may
+		// declare another listing's address as its own.
+		$type    = $ctx['object_type'] ?? '';
+		$listing = 'term' === $type || ( 'system_page' === $type && 'home' === ( $ctx['object_subtype'] ?? '' ) );
+
+		if ( '' === $url || ! $listing ) {
 			return $url;
 		}
 
@@ -173,7 +177,7 @@ class MetaOutput {
 
 		global $wp_rewrite;
 
-		if ( ! $wp_rewrite->using_permalinks() ) {
+		if ( ! $wp_rewrite->using_permalinks() || str_contains( $url, '?' ) ) {
 			return add_query_arg( 'paged', $page, $url );
 		}
 

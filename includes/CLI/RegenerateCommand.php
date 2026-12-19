@@ -76,7 +76,10 @@ class RegenerateCommand {
 		// nothing, and look like it succeeded.
 		QueueWaiter::require_action_scheduler( function_exists( 'as_enqueue_async_action' ) );
 
-		$disabled = $this->settings->get_disabled_sitemap_families();
+		$disabled = $this->files->with_split_subtypes(
+			$this->settings->get_disabled_sitemap_families(),
+			fn( string $subtype ): string => $this->settings->settings_subtype( '', $subtype )
+		);
 
 		$this->sweeper->dispatch_full_regeneration();
 

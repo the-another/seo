@@ -31,6 +31,7 @@ class SitemapSweeperTest extends TestCase {
 		Monkey\setUp();
 
 		$this->files    = Mockery::mock( SitemapFileRepository::class );
+		$this->files->shouldReceive( 'with_split_subtypes' )->andReturnArg( 0 )->byDefault();
 		$this->writer   = Mockery::mock( SitemapFileWriter::class );
 		$this->storage  = Mockery::mock( SitemapStorage::class );
 		$this->settings = Mockery::mock( Settings::class );

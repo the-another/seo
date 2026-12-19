@@ -425,4 +425,15 @@ class SitemapFileRepositoryTest extends TestCase {
 
 		$this->assertSame( 1, $summary['dirty'] );
 	}
+
+	public function test_a_disabled_family_covers_the_files_split_from_it(): void {
+		global $wpdb;
+		$wpdb         = \Mockery::mock( 'wpdb' );
+		$wpdb->prefix = 'wp_';
+		$wpdb->shouldReceive( 'get_col' )->once()->andReturn( array( 'category', 'category__farm', 'post_tag' ) );
+		$map = static fn( string $subtype ): string => explode( '__', $subtype )[0];
+
+		$this->assertSame( array( 'category', 'category__farm' ), ( new SitemapFileRepository() )->with_split_subtypes( array( 'category' ), $map ) );
+		$this->assertSame( array(), ( new SitemapFileRepository() )->with_split_subtypes( array(), $map ) );
+	}
 }
