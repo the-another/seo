@@ -127,7 +127,7 @@ class MetaOutput {
 			return $this->canonical[ $memo_key ];
 		}
 
-		$base = ! empty( $ctx['row']['canonical_url'] ) ? (string) $ctx['row']['canonical_url'] : (string) $ctx['permalink'];
+		$base = ! empty( $ctx['row']['canonical_url'] ) ? (string) $ctx['row']['canonical_url'] : $this->paged_url( $ctx );
 
 		/**
 		 * Filters the canonical URL of the current page.
@@ -148,6 +148,36 @@ class MetaOutput {
 		$this->canonical[ $memo_key ] = is_string( $filtered ) && '' !== $filtered ? $filtered : $base;
 
 		return $this->canonical[ $memo_key ];
+	}
+
+	/**
+	 * The permalink, or the current page of it: page 2 of a listing shows
+	 * other entries than page 1, so it names itself.
+	 *
+	 * @param array<string, mixed> $ctx Context.
+	 * @return string URL, '' for none.
+	 */
+	private function paged_url( array $ctx ): string {
+		$url = (string) $ctx['permalink'];
+
+		// A single post's own page splits are not listing pages.
+		if ( '' === $url || 'post' === ( $ctx['object_type'] ?? '' ) ) {
+			return $url;
+		}
+
+		$page = (int) get_query_var( 'paged' );
+
+		if ( $page < 2 ) {
+			return $url;
+		}
+
+		global $wp_rewrite;
+
+		if ( ! $wp_rewrite->using_permalinks() ) {
+			return add_query_arg( 'paged', $page, $url );
+		}
+
+		return user_trailingslashit( trailingslashit( $url ) . $wp_rewrite->pagination_base . '/' . $page, 'paged' );
 	}
 
 	/**

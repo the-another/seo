@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Page 2 and later of a term archive or the posts page now name themselves as canonical (also `og:url` and the schema WebPage `url`) instead of page 1. A hand-set canonical is kept as written.
 - Search results pages carry `<meta name="robots" content="noindex, follow">`: one page per query is never worth an index entry, but its links are. ([#27](https://github.com/the-another/seo/issues/27))
 
 ## [1.9.0] - 2026-12-17

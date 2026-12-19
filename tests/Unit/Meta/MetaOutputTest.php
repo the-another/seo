@@ -24,6 +24,7 @@ class MetaOutputTest extends TestCase {
 	protected function setUp(): void {
 		parent::setUp();
 		Monkey\setUp();
+		Functions\when( 'get_query_var' )->justReturn( 0 );
 
 		$this->context = Mockery::mock( CurrentContext::class );
 		$this->output  = new MetaOutput( $this->context, new TemplateResolver() );
@@ -163,6 +164,42 @@ class MetaOutputTest extends TestCase {
 		$this->output->print_head_tags();
 
 		return (string) ob_get_clean();
+	}
+
+	public function test_each_page_of_a_listing_names_itself(): void {
+		Functions\when( 'get_query_var' )->justReturn( 2 );
+		Functions\when( 'trailingslashit' )->alias( static fn( $url ) => rtrim( $url, '/' ) . '/' );
+		Functions\when( 'user_trailingslashit' )->alias( static fn( $url ) => rtrim( $url, '/' ) . '/' );
+		$GLOBALS['wp_rewrite'] = new class() {
+			public string $pagination_base = 'page';
+
+			public function using_permalinks(): bool {
+				return true;
+			}
+		};
+
+		$term = array(
+			'object_type'    => 'term',
+			'object_subtype' => 'aucteeno-category',
+			'object_id'      => 7,
+			'row'            => null,
+			'permalink'      => 'https://example.com/c/coins/',
+		);
+
+		$this->assertSame( 'https://example.com/c/coins/page/2/', $this->output->resolve_canonical( $term ) );
+
+		// A hand-set canonical stays as written.
+		$term['object_id'] = 8;
+		$term['row']       = array( 'canonical_url' => 'https://example.com/chosen/' );
+		$this->assertSame( 'https://example.com/chosen/', $this->output->resolve_canonical( $term ) );
+
+		// A single post's page splits are not listing pages.
+		$this->assertSame(
+			'https://example.com/product/vintage-watch/',
+			$this->output->resolve_canonical( $this->product_context( null ) )
+		);
+
+		unset( $GLOBALS['wp_rewrite'] );
 	}
 
 	public function test_canonical_filter_can_point_at_another_domain(): void {
