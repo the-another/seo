@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-19
+
+### Changed
+
+- The sitemap index is cached for at most 1 hour (`Cache-Control: public, max-age=3600`), so new sitemap files are seen the same day. Sitemap files keep the configured lifetime, and a shorter configured lifetime still applies to the index. ([#26](https://github.com/the-another/seo/issues/26))
+
+### Fixed
+
+- A conditional request for a sitemap is compared after the `taseo_sitemap_xml` filter, not before it. The index, and every sitemap file served while the filter is in use, carry an `ETag` of the bytes actually sent, so domains served from one stored file have different validators; a rewritten file is never answered `304` on its date alone. ([#26](https://github.com/the-another/seo/issues/26))
+
 ## [1.10.0] - 2026-12-19
 
 ### Added
@@ -214,7 +224,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Breadcrumbs block.
 - Chunked static XML sitemaps.
 
-[Unreleased]: https://github.com/the-another/seo/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/the-another/seo/compare/v1.10.1...HEAD
+[1.10.1]: https://github.com/the-another/seo/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/the-another/seo/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/the-another/seo/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/the-another/seo/compare/v1.7.0...v1.8.0

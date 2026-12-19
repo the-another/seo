@@ -4,7 +4,7 @@ Tags: seo, open graph, schema, sitemap, breadcrumbs
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.3
-Stable tag: 1.10.0
+Stable tag: 1.10.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,10 @@ Reinstalling after a delete works fine — activation recreates the tables and t
 
 == Changelog ==
 
+
+= 1.10.1 - 2026-12-19 =
+* Change: the sitemap index is cached for at most 1 hour, so new sitemap files are seen the same day.
+* Fix: conditional sitemap requests are compared after the `taseo_sitemap_xml` filter, so domains sharing one stored file get different validators.
 
 = 1.10.0 - 2026-12-19 =
 * Add: `taseo_canonical_url`, `taseo_robots`, `taseo_settings_subtype`, `taseo_sitemap_include_subtype` and `taseo_sitemap_group` filters, for sites that show one install on several domains.
