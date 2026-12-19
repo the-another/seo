@@ -233,6 +233,11 @@ class Metabox {
 			return;
 		}
 
+		// save_post also fires for posts another plugin writes during this request.
+		if ( absint( $_POST['post_ID'] ?? 0 ) !== $post_id ) {
+			return;
+		}
+
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return;
 		}
@@ -266,6 +271,11 @@ class Metabox {
 		}
 
 		if ( ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['taseo_meta_nonce'] ) ), 'taseo_save_meta' ) ) {
+			return;
+		}
+
+		// As for posts: only the term whose edit form was submitted.
+		if ( absint( $_POST['tag_ID'] ?? 0 ) !== $term_id ) {
 			return;
 		}
 

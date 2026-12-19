@@ -42,7 +42,7 @@ class MetaboxTest extends TestCase {
 	}
 
 	protected function tearDown(): void {
-		unset( $_POST['taseo_meta'], $_POST['taseo_meta_nonce'] );
+		unset( $_POST['taseo_meta'], $_POST['taseo_meta_nonce'], $_POST['post_ID'], $_POST['tag_ID'] );
 		Monkey\tearDown();
 		parent::tearDown();
 	}
@@ -80,6 +80,7 @@ class MetaboxTest extends TestCase {
 	}
 
 	public function test_handle_save_post_persists_overrides_on_valid_request(): void {
+		$_POST['post_ID']          = '88123';
 		$_POST['taseo_meta_nonce'] = 'nonce-value';
 		$_POST['taseo_meta']       = array( 'title' => 'Custom' );
 
@@ -125,6 +126,21 @@ class MetaboxTest extends TestCase {
 		$this->assertStringContainsString( 'Kept', (string) ob_get_clean() );
 	}
 
+	public function test_overrides_are_saved_only_to_the_record_being_edited(): void {
+		$_POST['taseo_meta_nonce'] = 'nonce-value';
+		$_POST['taseo_meta']       = array( 'title' => 'Custom' );
+		$_POST['post_ID']          = '88123';
+		$_POST['tag_ID']           = '44';
+
+		Functions\when( 'wp_verify_nonce' )->justReturn( 1 );
+		Functions\when( 'wp_unslash' )->returnArg();
+		Functions\when( 'current_user_can' )->justReturn( true );
+		$this->repository->shouldNotReceive( 'save_overrides' );
+
+		$this->metabox->handle_save_post( 90000 );
+		$this->metabox->handle_save_term( 45, 99, 'product_cat' );
+	}
+
 	public function test_handle_save_post_bails_without_nonce(): void {
 		$this->repository->shouldNotReceive( 'save_overrides' );
 
@@ -144,6 +160,7 @@ class MetaboxTest extends TestCase {
 	}
 
 	public function test_handle_save_term_persists_with_taxonomy_capability(): void {
+		$_POST['tag_ID']           = '44';
 		$_POST['taseo_meta_nonce'] = 'nonce-value';
 		$_POST['taseo_meta']       = array( 'title' => 'Term Title' );
 
