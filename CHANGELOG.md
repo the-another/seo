@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-19
+
 ### Added
 
 - `taseo_canonical_url( string $url, array $ctx )` filter: change the current page's canonical, including to an absolute URL on another domain, so a site that shows the same page on several domains can point every copy at one home. It receives the admin override if set, else the permalink, and is resolved once per request. The same value is used for `<link rel="canonical">`, the schema WebPage `url` and `og:url`, so the three always agree; schema `@id`s stay on the page's own permalink. A non-string or empty answer keeps the unfiltered URL. `og:url` now also honours the admin canonical override. ([#27](https://github.com/the-another/seo/issues/27))
@@ -212,7 +214,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Breadcrumbs block.
 - Chunked static XML sitemaps.
 
-[Unreleased]: https://github.com/the-another/seo/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/the-another/seo/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/the-another/seo/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/the-another/seo/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/the-another/seo/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/the-another/seo/compare/v1.6.1...v1.7.0
