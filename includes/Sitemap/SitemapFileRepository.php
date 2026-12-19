@@ -315,6 +315,34 @@ class SitemapFileRepository {
 	}
 
 	/**
+	 * Families plus every file subtype that reads one of their settings (a
+	 * split post subtype, a `taseo_sitemap_group` group), so a family's
+	 * switch reaches all of its files.
+	 *
+	 * @param array<int, string>       $families Family keys.
+	 * @param callable(string): string $map      Subtype => subtype whose settings it uses.
+	 * @return array<int, string> Families and their file subtypes.
+	 */
+	public function with_split_subtypes( array $families, callable $map ): array {
+		global $wpdb;
+
+		if ( array() === $families ) {
+			return $families;
+		}
+
+		$table = SitemapFilesTable::get_table_name();
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		foreach ( (array) $wpdb->get_col( "SELECT DISTINCT object_subtype FROM {$table}" ) as $subtype ) {
+			if ( in_array( $map( (string) $subtype ), $families, true ) ) {
+				$families[] = (string) $subtype;
+			}
+		}
+
+		return array_values( array_unique( $families ) );
+	}
+
+	/**
 	 * How many chunks still await rebuild.
 	 *
 	 * @param array<int, string> $excluded_subtypes Subtypes to skip (disabled families).

@@ -3,7 +3,7 @@
  * Plugin Name: The Another SEO
  * Plugin URI: https://theanother.org/plugin/seo/
  * Description: Performance-first SEO for WordPress at catalog scale — template-driven titles and meta, Open Graph and Twitter Cards, Schema.org JSON-LD, and breadcrumbs.
- * Version: 1.9.0
+ * Version: 1.10.0
  * Author: The Another
  * Author URI: https://theanother.org
  * Requires at least: 6.9
@@ -24,11 +24,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'THE_ANOTHER_SEO_VERSION', '1.9.0' );
+define( 'THE_ANOTHER_SEO_VERSION', '1.10.0' );
 define( 'THE_ANOTHER_SEO_PLUGIN_FILE', __FILE__ );
 define( 'THE_ANOTHER_SEO_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'THE_ANOTHER_SEO_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'THE_ANOTHER_SEO_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
+// Tells integrations that the canonical, per-host sitemap and settings-subtype filters exist.
+define( 'THE_ANOTHER_SEO_CANONICAL_FILTERS', true );
 
 if ( version_compare( PHP_VERSION, '8.3', '<' ) ) {
 	add_action(

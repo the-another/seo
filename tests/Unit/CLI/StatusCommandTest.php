@@ -31,6 +31,7 @@ class StatusCommandTest extends TestCase {
 	public function test_report_passes_disabled_families_through_and_assembles_both_halves(): void {
 		$backfill = Mockery::mock( IndexableBackfill::class );
 		$files    = Mockery::mock( SitemapFileRepository::class );
+		$files->shouldReceive( 'with_split_subtypes' )->andReturnArg( 0 )->byDefault();
 		$storage  = Mockery::mock( SitemapStorage::class );
 		$settings = Mockery::mock( Settings::class );
 
@@ -69,6 +70,7 @@ class StatusCommandTest extends TestCase {
 	public function test_report_reports_never_generated_as_null(): void {
 		$backfill = Mockery::mock( IndexableBackfill::class );
 		$files    = Mockery::mock( SitemapFileRepository::class );
+		$files->shouldReceive( 'with_split_subtypes' )->andReturnArg( 0 )->byDefault();
 		$storage  = Mockery::mock( SitemapStorage::class );
 		$settings = Mockery::mock( Settings::class );
 

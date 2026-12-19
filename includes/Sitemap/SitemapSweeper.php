@@ -147,7 +147,10 @@ class SitemapSweeper {
 
 		$this->apply_slug_changes();
 
-		$disabled = $this->settings->get_disabled_sitemap_families();
+		$disabled = $this->files->with_split_subtypes(
+			$this->settings->get_disabled_sitemap_families(),
+			fn( string $subtype ): string => $this->settings->settings_subtype( '', $subtype )
+		);
 		$dirty    = $this->files->get_dirty_chunks( self::BATCH_SIZE, $disabled );
 		$rebuilt  = 0;
 

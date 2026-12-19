@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-19
+
+### Added
+
+- `taseo_canonical_url( string $url, array $ctx )` filter: change the current page's canonical, including to an absolute URL on another domain, so a site that shows the same page on several domains can point every copy at one home. It receives the admin override if set, else the permalink, and is resolved once per request. The same value is used for `<link rel="canonical">`, the schema WebPage `url` and `og:url`, so the three always agree; schema `@id`s stay on the page's own permalink. A non-string or empty answer keeps the unfiltered URL. `og:url` now also honours the admin canonical override. ([#27](https://github.com/the-another/seo/issues/27))
+- `taseo_robots( array $directives, array $ctx )` filter on the robots meta tag. Only known directives are printed (`index`, `noindex`, `follow`, `nofollow`, `none`, `noarchive`, `nosnippet`, `noimageindex`, `notranslate`, `max-snippet:`, `max-image-preview:`, `max-video-preview:`), de-duplicated. ([#27](https://github.com/the-another/seo/issues/27))
+- `taseo_sitemap_include_subtype( bool $include, string $subtype, string $host )` filter: on a request for `/sitemap.xml`, a subtype the filter excludes for the request host is left out of that host's index, and its chunk files answer 404 there. `$host` is lower-case, without port or `www.`. The sweep and CLI have no host and see every subtype; files stay one set per subtype. A site that publishes one catalogue on several domains splits its rows into one subtype per home domain and lists each domain's own. ([#27](https://github.com/the-another/seo/issues/27))
+- `taseo_sitemap_group( string $group, string $object_type, int $object_id )` filter: list part of a subtype in its own sitemap files, e.g. on another domain. A row moves when it is next synced, so a change that regroups other rows (a parent term renamed, moved or deleted) needs a rescan. Switching a subtype's sitemap off also covers its groups and split subtypes, which the sweep no longer rebuilds.
+- `taseo_settings_subtype( string $subtype, string $object_type )` filter: map a subtype to the one whose settings it uses. Title and description templates, schema type, the sitemap cache TTL and the sitemap on/off switch then come from that subtype, and the split subtype gets no rows of its own on the settings page. Indexable rows and sitemap chunks keep the real subtype. ([#27](https://github.com/the-another/seo/issues/27))
+
+### Changed
+
+- Page 2 and later of a term archive or the posts page now name themselves as canonical (also `og:url` and the schema WebPage `url`) instead of page 1. A hand-set canonical is kept as written.
+- Search results pages carry `<meta name="robots" content="noindex, follow">`: one page per query is never worth an index entry, but its links are. ([#27](https://github.com/the-another/seo/issues/27))
+
 ## [1.9.0] - 2026-12-17
 
 ### Added
@@ -199,7 +214,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Breadcrumbs block.
 - Chunked static XML sitemaps.
 
-[Unreleased]: https://github.com/the-another/seo/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/the-another/seo/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/the-another/seo/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/the-another/seo/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/the-another/seo/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/the-another/seo/compare/v1.6.1...v1.7.0

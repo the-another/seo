@@ -216,7 +216,47 @@ class IndexableRepository {
 		}
 
 		foreach ( $stale as $subtype ) {
+			$this->carry_overrides( $object_type, (string) $subtype, $object_subtype, $object_id );
 			$this->delete( $object_type, (string) $subtype, $object_id );
+		}
+	}
+
+	/**
+	 * Move the admin's overrides from a row about to be purged onto its successor.
+	 *
+	 * A subtype change inserts a new row with synced columns only; without this
+	 * the hand-set title, canonical and noindex would go with the old row. A
+	 * value already set on the new row wins.
+	 *
+	 * @param string $object_type Object type.
+	 * @param string $from        Stale subtype.
+	 * @param string $to          Subtype just written.
+	 * @param int    $object_id   Object ID.
+	 * @return void
+	 */
+	private function carry_overrides( string $object_type, string $from, string $to, int $object_id ): void {
+		$old = $this->find( $object_type, $from, $object_id );
+		$new = null === $old ? null : $this->find( $object_type, $to, $object_id );
+
+		if ( null === $old || null === $new ) {
+			return;
+		}
+
+		$carried = array();
+
+		foreach ( self::OVERRIDE_COLUMNS as $column ) {
+			$value = $old[ $column ] ?? null;
+
+			// schema_disabled is NOT NULL and defaults to 0; the rest default to NULL.
+			$unset = 'schema_disabled' === $column ? empty( $new[ $column ] ) : null === ( $new[ $column ] ?? null );
+
+			if ( null !== $value && $unset && ( 'schema_disabled' !== $column || ! empty( $value ) ) ) {
+				$carried[ $column ] = $value;
+			}
+		}
+
+		if ( array() !== $carried ) {
+			$this->save_overrides( $object_type, $to, $object_id, $carried );
 		}
 	}
 

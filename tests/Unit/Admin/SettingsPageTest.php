@@ -47,6 +47,11 @@ class SettingsPageTest extends TestCase {
 		$this->settings = Mockery::mock( Settings::class );
 		$this->backfill = Mockery::mock( IndexableBackfill::class );
 
+		// No subtype is an alias unless a test says so.
+		$this->settings->shouldReceive( 'settings_subtype' )
+			->andReturnUsing( static fn( string $object_type, string $subtype ): string => $subtype )
+			->byDefault();
+
 		Functions\when( 'sanitize_key' )->alias( fn( $v ) => strtolower( (string) $v ) );
 		Functions\when( 'sanitize_text_field' )->returnArg();
 		// SettingsPage::sanitize_template() calls these instead of
@@ -84,6 +89,7 @@ class SettingsPageTest extends TestCase {
 		Functions\when( 'is_object_in_taxonomy' )->justReturn( true );
 
 		$this->sitemap_files      = Mockery::mock( SitemapFileRepository::class );
+		$this->sitemap_files->shouldReceive( 'with_split_subtypes' )->andReturnArg( 0 )->byDefault();
 		$this->sitemap_storage    = Mockery::mock( SitemapStorage::class );
 		$this->sitemap_sweeper    = Mockery::mock( SitemapSweeper::class );
 		$this->template_variables = new TemplateVariables( new PostSubtypes() );
@@ -557,6 +563,55 @@ class SettingsPageTest extends TestCase {
 		$this->page->handle_save( false );
 
 		unset( $_POST['taseo_settings_nonce'], $_POST['tab'], $_POST['taseo_settings'] );
+	}
+
+	/**
+	 * Unticking a subtype's sitemap reaches the subtypes split from it: they
+	 * read its switch, so their chunks must be suspended with it.
+	 */
+	public function test_save_toggles_the_aliases_of_a_toggled_subtype(): void {
+		$_POST['taseo_settings_nonce'] = 'nonce';
+		$_POST['tab']                  = 'sitemap';
+		$_POST['taseo_settings']       = array(
+			'sitemap_enabled'  => '1',
+			'sitemap_families' => array(),
+		);
+
+		Functions\expect( 'wp_verify_nonce' )->once()->andReturn( 1 );
+		Functions\expect( 'current_user_can' )->once()->with( 'manage_options' )->andReturn( true );
+		Functions\when( 'sanitize_text_field' )->returnArg();
+		Functions\when( 'wp_unslash' )->returnArg();
+		Functions\expect( 'admin_url' )->once()->andReturn( 'https://example.com/wp-admin/options-general.php?page=taseo&updated=1' );
+		Functions\expect( 'wp_safe_redirect' )->once();
+		Functions\when( 'get_post_types' )->justReturn( array( 'post' => 'post' ) );
+		Functions\when( 'get_taxonomies' )->justReturn( array() );
+		Functions\when( 'get_post_type_object' )->justReturn( (object) array( 'labels' => (object) array( 'name' => 'Posts' ) ) );
+		Monkey\Filters\expectApplied( 'taseo_post_subtypes' )->andReturn(
+			array( 'post' => array( 'news' => 'News', 'news__farm' => 'News (farm)' ) )
+		);
+
+		$this->sitemap_families->shouldReceive( 'all' )->andReturn( array() );
+		$this->settings->shouldReceive( 'get_enabled_post_types' )->andReturn( array( 'post' ) );
+		$this->settings->shouldReceive( 'get_enabled_taxonomies' )->andReturn( array() );
+		$this->settings->shouldReceive( 'settings_subtype' )
+			->andReturnUsing( static fn( string $object_type, string $subtype ): string => 'news__farm' === $subtype ? 'news' : $subtype );
+		$this->settings->shouldReceive( 'get_disabled_sitemap_families' )
+			->twice()
+			->andReturn( array(), array( 'news' ) );
+		$this->settings->shouldReceive( 'update' )->once();
+
+		$disabled = array();
+		$this->sitemap_assignment->shouldReceive( 'handle_family_disabled' )->andReturnUsing(
+			static function ( string $family ) use ( &$disabled ): void {
+				$disabled[] = $family;
+			}
+		);
+
+		$this->page->handle_save( false );
+
+		unset( $_POST['taseo_settings_nonce'], $_POST['tab'], $_POST['taseo_settings'] );
+
+		$this->assertSame( array( 'news', 'news__farm' ), $disabled );
 	}
 
 	/**
@@ -2500,6 +2555,34 @@ class SettingsPageTest extends TestCase {
 		$this->assertStringContainsString( 'name="taseo_settings[title_templates][post:post]"', $html );
 		$this->assertStringContainsString( 'name="taseo_settings[description_templates][post:post]"', $html );
 		$this->assertStringContainsString( 'data-taseo-template-input', $html );
+	}
+
+	/**
+	 * A subtype that reads its parent's settings gets no row of its own: what
+	 * an admin typed there would never take effect.
+	 */
+	public function test_an_aliased_subtype_has_no_template_row(): void {
+		$_GET['tab'] = 'templates';
+		Functions\when( 'get_post_type_object' )->alias(
+			static fn( string $type ): object => (object) array( 'labels' => (object) array( 'name' => 'Posts' ) )
+		);
+		Functions\when( 'get_post_types' )->justReturn( array( 'post' => 'post' ) );
+		Functions\when( 'get_taxonomies' )->justReturn( array() );
+		Monkey\Filters\expectApplied( 'taseo_post_subtypes' )->andReturn(
+			array(
+				'post' => array(
+					'news'       => 'News',
+					'news__farm' => 'News (farm)',
+				),
+			)
+		);
+		$this->settings->shouldReceive( 'settings_subtype' )
+			->andReturnUsing( static fn( string $object_type, string $subtype ): string => 'news__farm' === $subtype ? 'news' : $subtype );
+
+		$html = $this->render_page( array( 'post' ) );
+
+		$this->assertStringContainsString( 'name="taseo_settings[title_templates][post:news]"', $html );
+		$this->assertStringNotContainsString( 'news__farm', $html );
 	}
 
 	public function test_variable_pills_carry_both_the_token_and_its_human_label(): void {

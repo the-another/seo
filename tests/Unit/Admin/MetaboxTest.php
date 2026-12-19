@@ -19,6 +19,8 @@ class MetaboxTest extends TestCase {
 
 	private $repository;
 	private $settings;
+	private $subtypes;
+
 	private Metabox $metabox;
 
 	protected function setUp(): void {
@@ -33,11 +35,14 @@ class MetaboxTest extends TestCase {
 		Functions\when( 'esc_url_raw' )->returnArg();
 		Functions\when( 'absint' )->alias( fn( $v ) => abs( (int) $v ) );
 
-		$this->metabox = new Metabox( $this->repository, $this->settings );
+		$this->subtypes = Mockery::mock( \TheAnother\Plugin\SEO\Indexable\PostSubtypes::class );
+		$this->subtypes->shouldReceive( 'resolve' )->andReturnUsing( static fn( $post ): string => $post->post_type );
+
+		$this->metabox = new Metabox( $this->repository, $this->settings, $this->subtypes );
 	}
 
 	protected function tearDown(): void {
-		unset( $_POST['taseo_meta'], $_POST['taseo_meta_nonce'] );
+		unset( $_POST['taseo_meta'], $_POST['taseo_meta_nonce'], $_POST['post_ID'], $_POST['tag_ID'] );
 		Monkey\tearDown();
 		parent::tearDown();
 	}
@@ -75,6 +80,7 @@ class MetaboxTest extends TestCase {
 	}
 
 	public function test_handle_save_post_persists_overrides_on_valid_request(): void {
+		$_POST['post_ID']          = '88123';
 		$_POST['taseo_meta_nonce'] = 'nonce-value';
 		$_POST['taseo_meta']       = array( 'title' => 'Custom' );
 
@@ -93,6 +99,46 @@ class MetaboxTest extends TestCase {
 			->with( 'post', 'product', 88123, Mockery::on( fn( array $o ): bool => 'Custom' === $o['title'] ) );
 
 		$this->metabox->handle_save_post( 88123 );
+	}
+
+	public function test_post_metabox_reads_the_resolved_subtype_then_any_row_of_the_post(): void {
+		$subtypes = Mockery::mock( \TheAnother\Plugin\SEO\Indexable\PostSubtypes::class );
+		$subtypes->shouldReceive( 'resolve' )->andReturn( 'aucteeno_auction__farm' );
+
+		$post     = Mockery::mock( 'WP_Post' );
+		$post->ID = 88123;
+
+		$this->repository->shouldReceive( 'find' )->once()->with( 'post', 'aucteeno_auction__farm', 88123 )->andReturn( null );
+		$this->repository->shouldReceive( 'find_for_post' )->once()->with( 88123 )->andReturn( array( 'title' => 'Kept' ) );
+		Functions\when( 'wp_nonce_field' )->justReturn( '' );
+		Functions\when( 'esc_html__' )->returnArg();
+		Functions\when( '__' )->returnArg();
+		Functions\when( 'wp_get_attachment_image_url' )->justReturn( '' );
+		Functions\when( 'esc_html_e' )->alias( static function ( $text ): void { echo $text; } );
+		Functions\when( 'esc_attr' )->returnArg();
+		Functions\when( 'esc_textarea' )->returnArg();
+		Functions\when( 'esc_url' )->returnArg();
+		Functions\when( 'checked' )->justReturn( '' );
+
+		ob_start();
+		( new Metabox( $this->repository, $this->settings, $subtypes ) )->render_post_metabox( $post );
+
+		$this->assertStringContainsString( 'Kept', (string) ob_get_clean() );
+	}
+
+	public function test_overrides_are_saved_only_to_the_record_being_edited(): void {
+		$_POST['taseo_meta_nonce'] = 'nonce-value';
+		$_POST['taseo_meta']       = array( 'title' => 'Custom' );
+		$_POST['post_ID']          = '88123';
+		$_POST['tag_ID']           = '44';
+
+		Functions\when( 'wp_verify_nonce' )->justReturn( 1 );
+		Functions\when( 'wp_unslash' )->returnArg();
+		Functions\when( 'current_user_can' )->justReturn( true );
+		$this->repository->shouldNotReceive( 'save_overrides' );
+
+		$this->metabox->handle_save_post( 90000 );
+		$this->metabox->handle_save_term( 45, 99, 'product_cat' );
 	}
 
 	public function test_handle_save_post_bails_without_nonce(): void {
@@ -114,6 +160,7 @@ class MetaboxTest extends TestCase {
 	}
 
 	public function test_handle_save_term_persists_with_taxonomy_capability(): void {
+		$_POST['tag_ID']           = '44';
 		$_POST['taseo_meta_nonce'] = 'nonce-value';
 		$_POST['taseo_meta']       = array( 'title' => 'Term Title' );
 
@@ -314,6 +361,8 @@ class MetaboxTest extends TestCase {
 		Functions\when( 'esc_attr' )->returnArg();
 		Functions\when( 'esc_textarea' )->returnArg();
 		Functions\when( 'esc_html__' )->returnArg();
+		Functions\when( '__' )->returnArg();
+		Functions\when( 'wp_get_attachment_image_url' )->justReturn( '' );
 		Functions\when( '__' )->returnArg();
 		Functions\when( 'esc_url' )->returnArg();
 		Functions\when( 'checked' )->justReturn( '' );

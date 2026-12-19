@@ -8,6 +8,7 @@
 
 namespace TheAnother\Plugin\SEO\Sitemap;
 
+use TheAnother\Plugin\SEO\Domains\DomainRegistry;
 use TheAnother\Plugin\SEO\HookManager;
 use TheAnother\Plugin\SEO\Settings\Settings;
 
@@ -212,6 +213,10 @@ class SitemapServer {
 		$xml .= '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . "\n";
 
 		foreach ( $this->files->get_all_chunks() as $chunk ) {
+			if ( $this->is_excluded_for_host( (string) ( $chunk['object_subtype'] ?? '' ) ) ) {
+				continue;
+			}
+
 			if ( ! $this->files->is_listable( $chunk ) ) {
 				// A chunk can be claimed (link_count > 0) before the sweep has
 				// ever written its file — listing it here would 404 during
@@ -288,6 +293,14 @@ class SitemapServer {
 		}
 
 		$subtype = $this->storage->get_subtype_for_slug( $name );
+
+		if ( $this->is_excluded_for_host( $subtype ) ) {
+			// Another domain's pages. The file holds main-domain URLs that a
+			// brand host would rewrite to itself, so it is not served here.
+			status_header( 404 );
+
+			return;
+		}
 
 		$chunk = array(
 			'object_subtype' => $subtype,
@@ -645,6 +658,42 @@ class SitemapServer {
 	 */
 	public function filter_core_sitemaps( $enabled ) {
 		return $this->settings->is_sitemap_enabled() ? false : (bool) $enabled;
+	}
+
+	/**
+	 * Whether a subtype's chunks belong to another domain than this request's.
+	 *
+	 * One install can answer on several domains that each point their copy of
+	 * a page at one home domain; each domain's sitemap then lists only the
+	 * subtypes it is home to. Asked only on a request with a Host header: the
+	 * sweep and CLI have no domain and see every subtype.
+	 *
+	 * @since 1.10.0
+	 *
+	 * @param string $subtype Chunk subtype.
+	 * @return bool True when the chunk is left out for this host.
+	 */
+	private function is_excluded_for_host( string $subtype ): bool {
+		if ( '' === $subtype || ! isset( $_SERVER['HTTP_HOST'] ) ) {
+			return false;
+		}
+
+		$host = DomainRegistry::normalize_host( sanitize_text_field( wp_unslash( (string) $_SERVER['HTTP_HOST'] ) ) );
+
+		if ( '' === $host ) {
+			return false;
+		}
+
+		/**
+		 * Filters whether a subtype's sitemap chunks are listed and served on a host.
+		 *
+		 * @since 1.10.0
+		 *
+		 * @param bool   $include Default true.
+		 * @param string $subtype Post subtype, taxonomy or URL family key.
+		 * @param string $host    Request host, lower-case, without port or a leading `www.`.
+		 */
+		return false === apply_filters( 'taseo_sitemap_include_subtype', true, $subtype, $host );
 	}
 
 	/**

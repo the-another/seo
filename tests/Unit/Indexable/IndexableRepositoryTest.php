@@ -373,6 +373,9 @@ class IndexableRepositoryTest extends TestCase {
 	 * existing catalogue does, on every product, at once.
 	 */
 	public function test_a_post_changing_subtype_purges_its_rows_under_other_subtypes(): void {
+		// Neither row can be read back, so there is nothing to carry over.
+		$this->wpdb->shouldReceive( 'get_row' )->andReturn( null );
+
 		$this->wpdb->shouldReceive( 'prepare' )->andReturn( 'PURGE_SQL' );
 		$this->wpdb->shouldReceive( 'query' );
 
@@ -433,4 +436,40 @@ class IndexableRepositoryTest extends TestCase {
 			array( 'permalink' => 'https://example.com/store/acme/items/', 'is_indexable' => true )
 		);
 	}
+
+	/**
+	 * A subtype change must not drop the hand-set values of the purged row;
+	 * anything already set on the new row wins.
+	 */
+	public function test_purge_carries_admin_overrides_to_the_new_row(): void {
+		$this->wpdb->shouldReceive( 'prepare' )->andReturn( 'SQL' );
+		$this->wpdb->shouldReceive( 'get_col' )->andReturn( array( 'product' ) );
+		$old = array(
+			'id'              => 1,
+			'title'           => 'Hand set',
+			'description'     => 'Old',
+			'robots_noindex'  => '1',
+			'schema_disabled' => '0',
+		);
+		$new = array(
+			'id'              => 2,
+			'title'           => null,
+			'description'     => 'Newer',
+			'schema_disabled' => '0',
+		);
+		// Old row, new row, then save_overrides' own lookup of the new row.
+		$this->wpdb->shouldReceive( 'get_row' )->andReturn( $old, $new, $new );
+		$this->wpdb->shouldReceive( 'update' )->once()->with(
+			'wp_taseo_indexables',
+			array(
+				'title'          => 'Hand set',
+				'robots_noindex' => '1',
+			),
+			array( 'id' => 2 )
+		);
+		$this->wpdb->shouldReceive( 'delete' )->once();
+
+		$this->repository->purge_stale_subtypes( 'post', 'product__farm', 5 );
+	}
+
 }

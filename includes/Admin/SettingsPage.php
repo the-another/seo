@@ -487,7 +487,7 @@ class SettingsPage {
 				continue;
 			}
 
-			$subtypes = $this->post_subtypes->for_post_type( $type->name );
+			$subtypes = $this->without_aliases( $this->post_subtypes->for_post_type( $type->name ), 'post' );
 
 			// The checkbox stays post-type level — it is the coarse gate the
 			// backfill query and the sync early-return both read. Schema type
@@ -546,9 +546,59 @@ class SettingsPage {
 	 * @return array<string, string> Key => label.
 	 */
 	private function toggleable_subtypes(): array {
-		return $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() )
+		return $this->without_aliases( $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() ), 'post' )
 			+ $this->taxonomy_labels()
 			+ $this->sitemap_families->all();
+	}
+
+	/**
+	 * A subtype plus every subtype that reads its settings.
+	 *
+	 * Turning a subtype's sitemap off or on must reach the subtypes split
+	 * from it, or their chunks stay listed while the switch says off.
+	 *
+	 * @since 1.10.0
+	 *
+	 * @param string $subtype Subtype the admin toggled.
+	 * @return array<int, string> It and its aliases.
+	 */
+	private function with_aliases( string $subtype ): array {
+		$all = array( $subtype );
+
+		foreach ( array_keys( $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() ) ) as $key ) {
+			$key = (string) $key;
+
+			if ( $key !== $subtype && $this->settings->settings_subtype( 'post', $key ) === $subtype ) {
+				$all[] = $key;
+			}
+		}
+
+		// Groups exist only as file subtypes (`taseo_sitemap_group`).
+		return $this->sitemap_files->with_split_subtypes(
+			$all,
+			fn( string $key ): string => $this->settings->settings_subtype( '', $key )
+		);
+	}
+
+	/**
+	 * Drop subtypes whose settings come from another subtype.
+	 *
+	 * A subtype mapped through `taseo_settings_subtype` reads its parent's
+	 * templates, schema type and sitemap settings, so a row of its own would
+	 * accept values that never take effect.
+	 *
+	 * @since 1.10.0
+	 *
+	 * @param array<string, string> $subtypes    Key => label.
+	 * @param string                $object_type Object type.
+	 * @return array<string, string> Subtypes with settings of their own.
+	 */
+	private function without_aliases( array $subtypes, string $object_type ): array {
+		return array_filter(
+			$subtypes,
+			fn( $key ): bool => $this->settings->settings_subtype( $object_type, (string) $key ) === (string) $key,
+			ARRAY_FILTER_USE_KEY
+		);
 	}
 
 	/**
@@ -619,7 +669,7 @@ class SettingsPage {
 		// subtypes has a row each, and one that isn't has exactly one row
 		// keyed by its own name — which is the pre-subtype behaviour, so
 		// stored templates keep matching their rows without a migration.
-		foreach ( $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() ) as $type => $label ) {
+		foreach ( $this->without_aliases( $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() ), 'post' ) as $type => $label ) {
 			$row_key = 'post:' . $type;
 
 			printf(
@@ -1007,7 +1057,11 @@ class SettingsPage {
 		// A disabled family's chunks are suspended (permanently dirty via
 		// SitemapFileRepository::suspend_subtype_chunks()), so without this
 		// exclusion the dirty count would include a figure that never drains.
-		$status = $this->sitemap_files->get_status_summary( $this->settings->get_disabled_sitemap_families() );
+		$disabled = $this->sitemap_files->with_split_subtypes(
+			$this->settings->get_disabled_sitemap_families(),
+			fn( string $subtype ): string => $this->settings->settings_subtype( '', $subtype )
+		);
+		$status   = $this->sitemap_files->get_status_summary( $disabled );
 
 		echo '<table class="form-table">';
 		printf(
@@ -1035,7 +1089,7 @@ class SettingsPage {
 		$global_ttl    = $this->settings->get_sitemap_cache_ttl();
 
 		$groups = array(
-			__( 'Post types', 'the-another-seo' ) => $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() ),
+			__( 'Post types', 'the-another-seo' ) => $this->without_aliases( $this->post_subtypes->flatten( $this->settings->get_enabled_post_types() ), 'post' ),
 			__( 'Taxonomies', 'the-another-seo' ) => $this->taxonomy_labels(),
 			__( 'External URL families', 'the-another-seo' ) => $this->sitemap_families->all(),
 		);
@@ -1492,11 +1546,15 @@ class SettingsPage {
 			$now_disabled = $this->settings->get_disabled_sitemap_families();
 
 			foreach ( array_diff( $now_disabled, $previously_disabled ) as $family ) {
-				$this->sitemap_assignment->handle_family_disabled( $family );
+				foreach ( $this->with_aliases( (string) $family ) as $subtype ) {
+					$this->sitemap_assignment->handle_family_disabled( $subtype );
+				}
 			}
 
 			foreach ( array_diff( $previously_disabled, $now_disabled ) as $family ) {
-				$this->sitemap_assignment->handle_family_enabled( $family );
+				foreach ( $this->with_aliases( (string) $family ) as $subtype ) {
+					$this->sitemap_assignment->handle_family_enabled( $subtype );
+				}
 			}
 		}
 

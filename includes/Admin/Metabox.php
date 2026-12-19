@@ -10,6 +10,7 @@ namespace TheAnother\Plugin\SEO\Admin;
 
 use TheAnother\Plugin\SEO\HookManager;
 use TheAnother\Plugin\SEO\Indexable\IndexableRepository;
+use TheAnother\Plugin\SEO\Indexable\PostSubtypes;
 use TheAnother\Plugin\SEO\Settings\Settings;
 use WP_Post;
 use WP_Term;
@@ -68,10 +69,12 @@ class Metabox {
 	 *
 	 * @param IndexableRepository $repository Repository.
 	 * @param Settings            $settings   Settings.
+	 * @param PostSubtypes        $subtypes   Post subtype resolver.
 	 */
 	public function __construct(
 		private readonly IndexableRepository $repository,
-		private readonly Settings $settings
+		private readonly Settings $settings,
+		private readonly PostSubtypes $subtypes
 	) {
 	}
 
@@ -134,7 +137,9 @@ class Metabox {
 	 * @return void
 	 */
 	public function render_post_metabox( WP_Post $post ): void {
-		$row = $this->repository->find( 'post', $post->post_type, (int) $post->ID );
+		// Until a re-sync reaches it, a moved post's row is still under its old subtype.
+		$row = $this->repository->find( 'post', $this->subtypes->resolve( $post ), (int) $post->ID )
+			?? $this->repository->find_for_post( (int) $post->ID );
 
 		$this->render_fields( $row );
 	}
@@ -228,6 +233,11 @@ class Metabox {
 			return;
 		}
 
+		// save_post also fires for posts another plugin writes during this request.
+		if ( absint( $_POST['post_ID'] ?? 0 ) !== $post_id ) {
+			return;
+		}
+
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return;
 		}
@@ -244,7 +254,7 @@ class Metabox {
 
 		$clean = $this->sanitize_submission( (array) wp_unslash( $_POST['taseo_meta'] ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized field-by-field below.
 
-		$this->repository->save_overrides( 'post', $post->post_type, $post_id, $clean );
+		$this->repository->save_overrides( 'post', $this->subtypes->resolve( $post ), $post_id, $clean );
 	}
 
 	/**
@@ -261,6 +271,11 @@ class Metabox {
 		}
 
 		if ( ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['taseo_meta_nonce'] ) ), 'taseo_save_meta' ) ) {
+			return;
+		}
+
+		// As for posts: only the term whose edit form was submitted.
+		if ( absint( $_POST['tag_ID'] ?? 0 ) !== $term_id ) {
 			return;
 		}
 

@@ -9,6 +9,7 @@
 namespace TheAnother\Plugin\SEO\Sitemap;
 
 use TheAnother\Plugin\SEO\Database\IndexablesTable;
+use TheAnother\Plugin\SEO\Database\SitemapFilesTable;
 use TheAnother\Plugin\SEO\HookManager;
 use TheAnother\Plugin\SEO\Settings\Settings;
 
@@ -117,6 +118,14 @@ class SitemapAssignment {
 		}
 
 		$chunk_id = null !== $row['sitemap_file_id'] ? (int) $row['sitemap_file_id'] : null;
+		$group    = $this->group_for( $object_type, $object_subtype, $object_id );
+
+		// A row whose group moved leaves its old file and joins the new one,
+		// including back again once nothing filters the group anymore.
+		if ( null !== $chunk_id && isset( $row['chunk_subtype'] ) && (string) $row['chunk_subtype'] !== $group ) {
+			$this->release( (int) $row['id'], $chunk_id );
+			$chunk_id = null;
+		}
 
 		if ( ! (bool) (int) $row['is_indexable'] ) {
 			// Releases are never gated on the enabled toggle: counters must
@@ -132,8 +141,8 @@ class SitemapAssignment {
 			// New assignment is the only path gated on the toggles: releases
 			// and dirty-marking keep running while output is disabled, so
 			// re-enabling self-heals via the accumulated dirty flags.
-			if ( $this->settings->is_sitemap_enabled() && $this->is_family_allowed( $object_type, $object_subtype ) ) {
-				$this->assign( (int) $row['id'], $object_subtype );
+			if ( $this->settings->is_sitemap_enabled() && $this->is_family_allowed( $object_type, $group ) ) {
+				$this->assign( (int) $row['id'], $group );
 			}
 
 			return;
@@ -149,6 +158,34 @@ class SitemapAssignment {
 		if ( $changed ) {
 			$this->files->mark_dirty( $chunk_id );
 		}
+	}
+
+	/**
+	 * The sitemap file group a row is listed in: its subtype unless filtered.
+	 *
+	 * @param string $object_type    Object type.
+	 * @param string $object_subtype Object subtype.
+	 * @param int    $object_id      Object ID.
+	 * @return string Group key.
+	 */
+	private function group_for( string $object_type, string $object_subtype, int $object_id ): string {
+		/**
+		 * Filters which sitemap file group a row is listed in.
+		 *
+		 * Lets part of a subtype be listed separately, e.g. on another domain.
+		 * A new group also needs `taseo_settings_subtype` to map it back and
+		 * may name its file with `taseo_sitemap_slugs`.
+		 *
+		 * @since 1.10.0
+		 *
+		 * @param string $group       Group; defaults to the subtype.
+		 * @param string $object_type Object type.
+		 * @param int    $object_id   Object ID.
+		 */
+		$group = apply_filters( 'taseo_sitemap_group', $object_subtype, $object_type, $object_id );
+
+		// The key names files and routes: anything else falls back.
+		return is_string( $group ) && 1 === preg_match( '/^[a-z0-9_-]{1,32}$/', $group ) ? $group : $object_subtype;
 	}
 
 	/**
@@ -293,11 +330,12 @@ class SitemapAssignment {
 		global $wpdb;
 
 		$table = IndexablesTable::get_table_name();
+		$files = SitemapFilesTable::get_table_name();
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
-				"SELECT id, is_indexable, sitemap_file_id FROM {$table} WHERE object_type = %s AND object_subtype = %s AND object_id = %d",
+				"SELECT i.id, i.is_indexable, i.sitemap_file_id, f.object_subtype AS chunk_subtype FROM {$table} i LEFT JOIN {$files} f ON f.id = i.sitemap_file_id WHERE i.object_type = %s AND i.object_subtype = %s AND i.object_id = %d",
 				$object_type,
 				$object_subtype,
 				$object_id
@@ -389,7 +427,7 @@ class SitemapAssignment {
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT id FROM {$table}
+				"SELECT id, object_type, object_id FROM {$table}
 				WHERE object_type IN ({$placeholders}) AND object_subtype = %s AND is_indexable = 1 AND sitemap_file_id IS NULL
 				ORDER BY id ASC
 				LIMIT %d",
@@ -402,7 +440,7 @@ class SitemapAssignment {
 		$rows = is_array( $rows ) ? $rows : array();
 
 		foreach ( $rows as $row ) {
-			$this->assign( (int) $row['id'], $family );
+			$this->assign( (int) $row['id'], $this->group_for( (string) $row['object_type'], $family, (int) $row['object_id'] ) );
 		}
 
 		if ( self::ASSIGN_BATCH_SIZE === count( $rows ) && function_exists( 'as_enqueue_async_action' ) ) {

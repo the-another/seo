@@ -4,7 +4,7 @@ Tags: seo, open graph, schema, sitemap, breadcrumbs
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.3
-Stable tag: 1.9.0
+Stable tag: 1.10.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -77,6 +77,12 @@ Deactivating is the reversible option: it stops the plugin and its scheduled job
 Reinstalling after a delete works fine — activation recreates the tables and the index rebuilds in the background, the same as a first install.
 
 == Changelog ==
+
+
+= 1.10.0 - 2026-12-19 =
+* Add: `taseo_canonical_url`, `taseo_robots`, `taseo_settings_subtype`, `taseo_sitemap_include_subtype` and `taseo_sitemap_group` filters, for sites that show one install on several domains.
+* Change: page 2 and later of a term archive or the posts page name themselves as canonical.
+* Fix: SEO metabox values are saved only to the post or term being edited, under its own subtype.
 
 = 1.9.0 - 2026-12-17 =
 * Add: `taseo_sitemap_slugs` filter to give a sitemap family a different public file name, for example `auctioneer-sitemap-1.xml` instead of `vendor_store-sitemap-1.xml`. The family's settings and data keep their key.
