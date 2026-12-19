@@ -176,7 +176,7 @@ class Plugin {
 		);
 		$c->register(
 			'metabox',
-			fn( Container $c ) => new Metabox( $c->get( 'indexable_repository' ), $c->get( 'settings' ) )
+			fn( Container $c ) => new Metabox( $c->get( 'indexable_repository' ), $c->get( 'settings' ), $c->get( 'post_subtypes' ) )
 		);
 		$c->register(
 			'settings_page',

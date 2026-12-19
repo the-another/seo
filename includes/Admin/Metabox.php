@@ -10,6 +10,7 @@ namespace TheAnother\Plugin\SEO\Admin;
 
 use TheAnother\Plugin\SEO\HookManager;
 use TheAnother\Plugin\SEO\Indexable\IndexableRepository;
+use TheAnother\Plugin\SEO\Indexable\PostSubtypes;
 use TheAnother\Plugin\SEO\Settings\Settings;
 use WP_Post;
 use WP_Term;
@@ -68,10 +69,12 @@ class Metabox {
 	 *
 	 * @param IndexableRepository $repository Repository.
 	 * @param Settings            $settings   Settings.
+	 * @param PostSubtypes        $subtypes   Post subtype resolver.
 	 */
 	public function __construct(
 		private readonly IndexableRepository $repository,
-		private readonly Settings $settings
+		private readonly Settings $settings,
+		private readonly PostSubtypes $subtypes
 	) {
 	}
 
@@ -134,7 +137,9 @@ class Metabox {
 	 * @return void
 	 */
 	public function render_post_metabox( WP_Post $post ): void {
-		$row = $this->repository->find( 'post', $post->post_type, (int) $post->ID );
+		// Until a re-sync reaches it, a moved post's row is still under its old subtype.
+		$row = $this->repository->find( 'post', $this->subtypes->resolve( $post ), (int) $post->ID )
+			?? $this->repository->find_for_post( (int) $post->ID );
 
 		$this->render_fields( $row );
 	}
@@ -244,7 +249,7 @@ class Metabox {
 
 		$clean = $this->sanitize_submission( (array) wp_unslash( $_POST['taseo_meta'] ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized field-by-field below.
 
-		$this->repository->save_overrides( 'post', $post->post_type, $post_id, $clean );
+		$this->repository->save_overrides( 'post', $this->subtypes->resolve( $post ), $post_id, $clean );
 	}
 
 	/**
