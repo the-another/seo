@@ -67,6 +67,15 @@ class SitemapServer {
 	public const PREVIEW_SOURCE_ARG = 'taseo_source';
 
 	/**
+	 * Longest Cache-Control max-age of the root index, in seconds. The index
+	 * is how a crawler learns of new chunk files, so it is never held for a
+	 * day however long the chunks are.
+	 *
+	 * @since 1.10.1
+	 */
+	public const INDEX_CACHE_TTL_MAX = 3600;
+
+	/**
 	 * Cache lifetime, in seconds, of a chunk rendered live because its file
 	 * is missing.
 	 *
@@ -177,18 +186,17 @@ class SitemapServer {
 		$this->preview = $this->is_admin_preview();
 
 		if ( 'index' === $kind ) {
-			status_header( 200 );
-			$this->send_xml_headers();
 			// The index is the one response with no subtype of its own, so
 			// it takes the global value rather than a per-type override.
-			$this->send_cache_control( $this->settings->get_sitemap_cache_ttl() );
+			$ttl = min( $this->settings->get_sitemap_cache_ttl(), self::INDEX_CACHE_TTL_MAX );
 
 			if ( $this->preview ) {
 				// The index itself is always live; what an admin cannot see
 				// from it is how many chunk files still wait for the sweep.
 				$this->send_header( 'X-TASEO-Sitemap-Dirty-Chunks: ' . $this->files->count_dirty() );
 			}
-			echo $this->filter_xml( $this->render_root_index() ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML document; every value escaped during rendering.
+
+			$this->send_document( $this->render_root_index(), null, $ttl );
 		} elseif ( 'chunk' === $kind ) {
 			$this->serve_chunk();
 		} else {
@@ -329,7 +337,11 @@ class SitemapServer {
 			}
 		}
 
-		if ( ! $this->preview && null !== $generated_at && $this->is_unmodified_since( $generated_at ) ) {
+		// With a taseo_sitemap_xml subscriber the answer depends on what this
+		// request's document looks like, so it is decided in send_document().
+		$has_egress_filter = has_filter( 'taseo_sitemap_xml' );
+
+		if ( ! $this->preview && ! $has_egress_filter && null !== $generated_at && $this->is_unmodified_since( $generated_at ) ) {
 			// The crawler already holds exactly this file. Answering from the
 			// row alone is the whole point: no bucket round trip, and none of
 			// the up-to-a-megabyte body. Chunk files settle under append-only
@@ -344,7 +356,7 @@ class SitemapServer {
 			return;
 		}
 
-		if ( has_filter( 'taseo_sitemap_xml' ) ) {
+		if ( $has_egress_filter ) {
 			// A subscriber may need to transform the XML per request (a
 			// multi-domain plugin rewriting hosts), so the file is read into
 			// memory instead of streamed. read() doubling as the existence
@@ -352,11 +364,7 @@ class SitemapServer {
 			$xml = $this->storage->read( $chunk );
 
 			if ( null !== $xml ) {
-				status_header( 200 );
-				$this->send_xml_headers();
-				$this->send_last_modified( $generated_at );
-				$this->send_cache_control( $ttl );
-				echo $this->filter_xml( $xml ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML document; every value escaped when the file was rendered.
+				$this->send_document( $xml, $generated_at, $ttl );
 
 				return;
 			}
@@ -390,17 +398,90 @@ class SitemapServer {
 			if ( null !== $xml ) {
 				// A short lifetime: this stands in for a file the sweep will
 				// write within minutes, and each render is a database query.
-				status_header( 200 );
-				$this->send_xml_headers();
-				$this->send_last_modified( $generated_at );
-				$this->send_cache_control( min( $ttl, self::LIVE_FALLBACK_TTL ) );
-				echo $this->filter_xml( $xml ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML document; every value escaped during rendering.
+				$this->send_document( $xml, $generated_at, min( $ttl, self::LIVE_FALLBACK_TTL ) );
 
 				return;
 			}
 		}
 
 		status_header( 404 );
+	}
+
+	/**
+	 * Send a document built in PHP: filtered for this request first, then
+	 * compared with what the client says it holds.
+	 *
+	 * The ETag is taken from the filtered bytes, so two domains served from
+	 * one stored file never share a validator. An admin preview gets no
+	 * validator and is never answered 304.
+	 *
+	 * The file date is only trusted on its own when the filter left the
+	 * document untouched: it says when the shared file was written, not what
+	 * a rewritten copy of it looked like.
+	 *
+	 * @since 1.10.1
+	 *
+	 * @param string      $xml          Document before the egress filter.
+	 * @param string|null $generated_at When the file was written, GMT, or null.
+	 * @param int         $ttl          Freshness lifetime in seconds.
+	 * @return void
+	 */
+	private function send_document( string $xml, ?string $generated_at, int $ttl ): void {
+		$body = $this->filter_xml( $xml );
+		$etag = $this->preview ? null : '"' . md5( $body ) . '"';
+
+		$unchanged = null !== $etag && (
+			isset( $_SERVER['HTTP_IF_NONE_MATCH'] )
+				? $this->matches_etag( $etag )
+				: $body === $xml && null !== $generated_at && $this->is_unmodified_since( $generated_at )
+		);
+
+		status_header( $unchanged ? 304 : 200 );
+
+		if ( ! $unchanged ) {
+			$this->send_xml_headers();
+		}
+
+		if ( null !== $etag ) {
+			$this->send_header( 'ETag: ' . $etag );
+		}
+
+		$this->send_last_modified( $generated_at );
+		$this->send_cache_control( $ttl );
+
+		if ( ! $unchanged ) {
+			echo $body; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML document; every value escaped during rendering.
+		}
+	}
+
+	/**
+	 * Whether If-None-Match names this document.
+	 *
+	 * Weak comparison, as RFC 9110 asks here: a server that compresses the
+	 * response marks the tag `W/`.
+	 *
+	 * @since 1.10.1
+	 *
+	 * @param string $etag Quoted entity tag.
+	 * @return bool True when the client holds this document.
+	 */
+	private function matches_etag( string $etag ): bool {
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized,WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- sanitized and unslashed here; only compared.
+		$header = sanitize_text_field( wp_unslash( $_SERVER['HTTP_IF_NONE_MATCH'] ?? '' ) );
+
+		foreach ( explode( ',', $header ) as $candidate ) {
+			$candidate = trim( $candidate );
+
+			if ( str_starts_with( $candidate, 'W/' ) ) {
+				$candidate = substr( $candidate, 2 );
+			}
+
+			if ( $candidate === $etag ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

@@ -1081,7 +1081,7 @@ class SettingsPage {
 			esc_html__( 'Cache lifetime', 'the-another-seo' ),
 			(int) $this->settings->get_sitemap_cache_ttl(),
 			(int) Settings::SITEMAP_CACHE_TTL_MAX,
-			esc_html__( '(seconds sent as Cache-Control max-age; 86400 is a day, 0 makes caches revalidate every time)', 'the-another-seo' )
+			esc_html__( '(seconds sent as Cache-Control max-age; 86400 is a day, 0 makes caches revalidate every time; the sitemap index is never cached for more than an hour)', 'the-another-seo' )
 		);
 		echo '</table>';
 
