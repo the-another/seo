@@ -185,7 +185,7 @@ class SitemapAssignment {
 		$group = apply_filters( 'taseo_sitemap_group', $object_subtype, $object_type, $object_id );
 
 		// The key names files and routes: anything else falls back.
-		return is_string( $group ) && 1 === preg_match( '/^[a-z0-9_-]+$/', $group ) ? $group : $object_subtype;
+		return is_string( $group ) && 1 === preg_match( '/^[a-z0-9_-]{1,32}$/', $group ) ? $group : $object_subtype;
 	}
 
 	/**
