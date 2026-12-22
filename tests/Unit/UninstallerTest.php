@@ -83,6 +83,7 @@ class UninstallerTest extends TestCase {
 	private const TABLE_OWNED_OPTIONS = array(
 		'taseo_db_version',
 		'taseo_sitemap_db_version',
+		'taseo_indexnow_db_version',
 	);
 
 	public function test_uninstall_site_removes_the_sitemap_files_before_touching_the_database(): void {
@@ -113,6 +114,9 @@ class UninstallerTest extends TestCase {
 				'taseo_backfill_chains',
 				'taseo_backfill_progress',
 				'taseo_db_version',
+				'taseo_indexnow_backoff',
+				'taseo_indexnow_db_version',
+				'taseo_indexnow_log',
 				'taseo_needs_backfill',
 				'taseo_needs_rewrite_flush',
 				'taseo_settings',

@@ -90,6 +90,19 @@ class IndexableRepository {
 			$object_id
 		);
 
+		/**
+		 * Fires before an indexable row's synced columns are written, while the
+		 * row still holds what it is about to lose.
+		 *
+		 * @since 1.11.0
+		 *
+		 * @param string               $object_type    Object type.
+		 * @param string               $object_subtype Object subtype.
+		 * @param int                  $object_id      Post or term ID; 0 for system and custom pages.
+		 * @param array<string, mixed> $fields         Fields about to be written.
+		 */
+		do_action( 'taseo_indexable_writing', $object_type, $object_subtype, $object_id, $fields );
+
 		$images      = $this->sanitize_sitemap_images( $images );
 		$images_json = array() === $images ? null : wp_json_encode( $images );
 

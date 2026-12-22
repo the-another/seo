@@ -9,8 +9,10 @@
 namespace TheAnother\Plugin\SEO;
 
 use TheAnother\Plugin\SEO\Database\IndexablesTable;
+use TheAnother\Plugin\SEO\Database\IndexNowQueueTable;
 use TheAnother\Plugin\SEO\Database\SitemapFilesTable;
 use TheAnother\Plugin\SEO\Indexable\IndexableBackfill;
+use TheAnother\Plugin\SEO\IndexNow\IndexNow;
 use TheAnother\Plugin\SEO\Settings\Settings;
 use TheAnother\Plugin\SEO\Sitemap\SitemapStorage;
 use TheAnother\Plugin\SEO\Sitemap\SitemapSweeper;
@@ -74,6 +76,8 @@ class Uninstaller {
 		SitemapSweeper::SLUGS_OPTION,
 		MethodMigration::VERSION_OPTION,
 		MethodMigration::NOTICE_OPTION,
+		IndexNow::LOG_OPTION,
+		IndexNow::BACKOFF_OPTION,
 	);
 
 	/**
@@ -139,6 +143,7 @@ class Uninstaller {
 
 		IndexablesTable::drop_table();
 		SitemapFilesTable::drop_table();
+		IndexNowQueueTable::drop_table();
 
 		foreach ( self::OPTIONS as $option ) {
 			delete_option( $option );

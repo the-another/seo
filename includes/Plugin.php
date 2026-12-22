@@ -23,6 +23,8 @@ use TheAnother\Plugin\SEO\Indexable\IndexableBackfill;
 use TheAnother\Plugin\SEO\Indexable\IndexableRepository;
 use TheAnother\Plugin\SEO\Indexable\IndexableSync;
 use TheAnother\Plugin\SEO\Indexable\PostSubtypes;
+use TheAnother\Plugin\SEO\IndexNow\IndexNow;
+use TheAnother\Plugin\SEO\IndexNow\IndexNowQueue;
 use TheAnother\Plugin\SEO\Maintenance\OrphanCleaner;
 use TheAnother\Plugin\SEO\Meta\CurrentContext;
 use TheAnother\Plugin\SEO\Meta\CustomPages;
@@ -251,6 +253,15 @@ class Plugin {
 		);
 		$c->register( 'blocks', fn() => new Blocks() );
 		$c->register(
+			'indexnow',
+			fn( Container $c ) => new IndexNow(
+				$c->get( 'settings' ),
+				$c->get( 'domain_registry' ),
+				$c->get( 'indexable_repository' ),
+				new IndexNowQueue()
+			)
+		);
+		$c->register(
 			'verification_output',
 			fn( Container $c ) => new VerificationOutput( $c->get( 'settings' ), $c->get( 'domain_registry' ) )
 		);
@@ -290,6 +301,7 @@ class Plugin {
 		$this->container->get( 'breadcrumb_renderer' )->init( $hook_manager );
 		$this->container->get( 'blocks' )->init( $hook_manager );
 		$this->container->get( 'sitemap_assignment' )->init( $hook_manager );
+		$this->container->get( 'indexnow' )->init( $hook_manager );
 		$this->container->get( 'sitemap_sweeper' )->init( $hook_manager );
 		$this->container->get( 'sitemap_server' )->init( $hook_manager );
 		$this->container->get( 'verification_output' )->init( $hook_manager );

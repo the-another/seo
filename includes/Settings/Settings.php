@@ -415,6 +415,27 @@ class Settings {
 	}
 
 	/**
+	 * Whether URL changes are announced through IndexNow. Off by default.
+	 *
+	 * @return bool Enabled.
+	 */
+	public function is_indexnow_enabled(): bool {
+		return (bool) $this->get( 'indexnow_enabled', false );
+	}
+
+	/**
+	 * The IndexNow key, '' until one has been generated.
+	 *
+	 * @return string Key.
+	 */
+	public function get_indexnow_key(): string {
+		$key = $this->get( 'indexnow_key', '' );
+
+		// It names a served file, so only the generated shape is accepted.
+		return is_string( $key ) && 1 === preg_match( '/^[a-f0-9]{32}$/', $key ) ? $key : '';
+	}
+
+	/**
 	 * Links per sitemap chunk file.
 	 *
 	 * 1000 is both the default and the hard ceiling (sitemaps.org allows
