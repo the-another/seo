@@ -141,7 +141,8 @@ class SocialOutputTest extends TestCase {
 		$product->shouldReceive( 'is_in_stock' )->andReturn( true );
 
 		Functions\when( 'wc_get_product' )->justReturn( $product );
-		Functions\when( 'get_woocommerce_currency' )->justReturn( 'USD' );
+		Functions\when( 'get_woocommerce_currency' )->justReturn( 'CAD' );
+		Filters\expectApplied( 'taseo_price_currency' )->with( 'CAD', 88123 )->andReturn( 'USD' );
 
 		ob_start();
 		$this->social->print_tags();

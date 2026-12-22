@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `taseo_price_currency( string $currency, int $product_id )` filter: the currency of one product's price, used for the schema `Offer.priceCurrency` and `product:price:currency`. It receives the store currency; an answer that is not a three letter code keeps it. A catalogue with listings priced in other currencies states each one here. ([#42](https://github.com/the-another/seo/issues/42))
+
 ## [1.10.1] - 2026-12-19
 
 ### Changed
