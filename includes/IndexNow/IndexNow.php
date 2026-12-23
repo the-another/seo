@@ -12,6 +12,7 @@ use TheAnother\Plugin\SEO\Database\IndexNowQueueTable;
 use TheAnother\Plugin\SEO\Domains\DomainRegistry;
 use TheAnother\Plugin\SEO\HookManager;
 use TheAnother\Plugin\SEO\Indexable\IndexableRepository;
+use TheAnother\Plugin\SEO\Meta\MetaOutput;
 use TheAnother\Plugin\SEO\Settings\Settings;
 
 /**
@@ -75,6 +76,21 @@ class IndexNow {
 	private const MAX_KEY_ATTEMPTS = 3;
 
 	/**
+	 * Option narrowing the batch after the service rejected one.
+	 *
+	 * @var string
+	 */
+	public const SPLIT_OPTION = 'taseo_indexnow_split';
+
+	/**
+	 * Single URLs rejected in a row after which the whole request is taken to
+	 * be at fault.
+	 *
+	 * @var int
+	 */
+	private const MAX_REJECTED = 3;
+
+	/**
 	 * Shared endpoint; the engines taking part share what it receives.
 	 *
 	 * @var string
@@ -82,11 +98,12 @@ class IndexNow {
 	private const ENDPOINT = 'https://api.indexnow.org/indexnow';
 
 	/**
-	 * Most URLs the protocol accepts in one request.
+	 * Most URLs in one request. The protocol allows 10,000, but each is looked
+	 * at again before it is sent, and a job has to finish.
 	 *
 	 * @var int
 	 */
-	private const BATCH = 10000;
+	private const BATCH = 1000;
 
 	/**
 	 * Seconds URLs are collected before the first submission.
@@ -126,16 +143,17 @@ class IndexNow {
 	/**
 	 * URLs collected in this request.
 	 *
-	 * @var array<string, array{host: string, removal: bool}>
+	 * @var array<string, array{host: string, removal: bool, type: string, subtype: string, id: int}>
 	 */
 	private array $pending = array();
 
 	/**
-	 * Backfill steps running: their writes are not news.
+	 * Maintenance steps running (backfill, rebuild, orphan cleaning): their
+	 * writes are not news.
 	 *
 	 * @var int
 	 */
-	private int $backfilling = 0;
+	private int $maintenance = 0;
 
 	/**
 	 * Constructor.
@@ -144,12 +162,14 @@ class IndexNow {
 	 * @param DomainRegistry      $domains    Domain registry.
 	 * @param IndexableRepository $repository Indexable rows.
 	 * @param IndexNowQueue       $queue      Waiting URLs.
+	 * @param MetaOutput          $meta       Robots directives of a page.
 	 */
 	public function __construct(
 		private readonly Settings $settings,
 		private readonly DomainRegistry $domains,
 		private readonly IndexableRepository $repository,
-		private readonly IndexNowQueue $queue
+		private readonly IndexNowQueue $queue,
+		private readonly MetaOutput $meta
 	) {
 	}
 
@@ -171,28 +191,28 @@ class IndexNow {
 		$hook_manager->register_action( 'taseo_indexable_writing', array( $this, 'handle_writing' ), 10, 4 );
 		$hook_manager->register_action( 'taseo_indexable_synced', array( $this, 'handle_synced' ), 10, 4 );
 		$hook_manager->register_action( 'taseo_indexable_deleting', array( $this, 'handle_deleting' ), 10, 3 );
-		$hook_manager->register_action( 'taseo_backfill_batch_started', array( $this, 'start_backfill' ), 10, 0 );
-		$hook_manager->register_action( 'taseo_backfill_batch_finished', array( $this, 'finish_backfill' ), 10, 0 );
+		$hook_manager->register_action( 'taseo_maintenance_started', array( $this, 'start_maintenance' ), 10, 0 );
+		$hook_manager->register_action( 'taseo_maintenance_finished', array( $this, 'finish_maintenance' ), 10, 0 );
 		$hook_manager->register_action( 'shutdown', array( $this, 'flush' ), 10, 0 );
 		$hook_manager->register_action( self::SUBMIT_HOOK, array( $this, 'submit' ), 10, 0 );
 	}
 
 	/**
-	 * A backfill or rebuild step began.
+	 * A maintenance step began.
 	 *
 	 * @return void
 	 */
-	public function start_backfill(): void {
-		++$this->backfilling;
+	public function start_maintenance(): void {
+		++$this->maintenance;
 	}
 
 	/**
-	 * A backfill or rebuild step ended.
+	 * A maintenance step ended.
 	 *
 	 * @return void
 	 */
-	public function finish_backfill(): void {
-		$this->backfilling = max( 0, $this->backfilling - 1 );
+	public function finish_maintenance(): void {
+		$this->maintenance = max( 0, $this->maintenance - 1 );
 	}
 
 	/**
@@ -274,7 +294,7 @@ class IndexNow {
 	 * @return void
 	 */
 	public function handle_writing( string $object_type, string $object_subtype, int $object_id, array $fields ): void {
-		if ( $this->backfilling > 0 ) {
+		if ( $this->maintenance > 0 ) {
 			return;
 		}
 
@@ -299,13 +319,15 @@ class IndexNow {
 	 * @return void
 	 */
 	public function handle_synced( string $object_type, string $object_subtype, int $object_id, bool $changed = true ): void {
-		if ( ! $changed || $this->backfilling > 0 ) {
+		if ( ! $changed || $this->maintenance > 0 ) {
 			return;
 		}
 
 		$row = $this->repository->find( $object_type, $object_subtype, $object_id );
 
-		if ( null !== $row && ! empty( $row['is_indexable'] ) && empty( $row['robots_noindex'] ) ) {
+		// Robots and canonical fields are saved after this write, so they are
+		// judged when the URL is about to be sent.
+		if ( null !== $row && ! empty( $row['is_indexable'] ) ) {
 			$this->collect( $row, $object_type, $object_subtype, $object_id, false );
 		}
 	}
@@ -319,7 +341,7 @@ class IndexNow {
 	 * @return void
 	 */
 	public function handle_deleting( string $object_type, string $object_subtype, int $object_id ): void {
-		if ( $this->backfilling > 0 ) {
+		if ( $this->maintenance > 0 ) {
 			return;
 		}
 
@@ -341,14 +363,79 @@ class IndexNow {
 	 * @return void
 	 */
 	private function collect( array $row, string $object_type, string $object_subtype, int $object_id, bool $removal ): void {
-		$url = $this->canonical_url( $row, $object_type, $object_subtype, $object_id );
+		if ( $this->is_password_protected( $object_type, $object_id ) ) {
+			return;
+		}
 
+		// The page's own address: on the domain the site gives it, but never
+		// the other page a hand-set canonical names.
+		$permalink = (string) ( $row['permalink'] ?? '' );
+		$url       = $this->canonical_url( array_merge( $row, array( 'canonical_url' => '' ) ), $object_type, $object_subtype, $object_id );
+
+		if ( $this->path_of( $url ) !== $this->path_of( $permalink ) ) {
+			$url = $permalink;
+		}
+
+		$url = $this->announceable( $url, $object_type, $object_subtype, $object_id );
+
+		if ( '' === $url ) {
+			return;
+		}
+
+		$this->pending[ $url ] = array(
+			'host'    => strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) ),
+			'removal' => $removal,
+			'type'    => $object_type,
+			'subtype' => $object_subtype,
+			'id'      => $object_id,
+		);
+
+		if ( count( $this->pending ) >= self::BUFFER ) {
+			$this->flush();
+		}
+	}
+
+	/**
+	 * The URL to send for a published page as it is now: its canonical, or ''
+	 * when it should no longer be announced.
+	 *
+	 * @param string $object_type    Object type.
+	 * @param string $object_subtype Object subtype.
+	 * @param int    $object_id      Object ID.
+	 * @return string URL or ''.
+	 */
+	private function current_url( string $object_type, string $object_subtype, int $object_id ): string {
+		$row = $this->repository->find( $object_type, $object_subtype, $object_id );
+
+		if ( null === $row || empty( $row['is_indexable'] ) || $this->is_password_protected( $object_type, $object_id ) ) {
+			return '';
+		}
+
+		$robots = $this->meta->resolve_robots( $this->context( $row, $object_type, $object_subtype, $object_id ) );
+
+		if ( array() !== array_intersect( array( 'noindex', 'none' ), $robots ) ) {
+			return '';
+		}
+
+		return $this->announceable( $this->canonical_url( $row, $object_type, $object_subtype, $object_id ), $object_type, $object_subtype, $object_id );
+	}
+
+	/**
+	 * Apply the site's filter and keep only a URL of a host that may be told.
+	 *
+	 * @param string $url            URL.
+	 * @param string $object_type    Object type.
+	 * @param string $object_subtype Object subtype.
+	 * @param int    $object_id      Object ID.
+	 * @return string URL or ''.
+	 */
+	private function announceable( string $url, string $object_type, string $object_subtype, int $object_id ): string {
 		/**
 		 * Filters the URL announced for an object. Return '' to announce nothing.
 		 *
 		 * @since 1.11.0
 		 *
-		 * @param string $url            Canonical URL.
+		 * @param string $url            URL.
 		 * @param string $object_type    Object type.
 		 * @param string $object_subtype Object subtype.
 		 * @param int    $object_id      Object ID.
@@ -356,23 +443,52 @@ class IndexNow {
 		$url = apply_filters( 'taseo_indexnow_url', $url, $object_type, $object_subtype, $object_id );
 
 		if ( ! is_string( $url ) || 1 !== preg_match( '#^https?://#i', $url ) ) {
-			return;
+			return '';
 		}
 
-		$host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+		return $this->is_host_allowed( (string) wp_parse_url( $url, PHP_URL_HOST ) ) ? $url : '';
+	}
 
-		if ( ! $this->is_host_allowed( $host ) ) {
-			return;
-		}
+	/**
+	 * Path and query of a URL, for comparing addresses across domains.
+	 *
+	 * @param string $url URL.
+	 * @return string Path and query.
+	 */
+	private function path_of( string $url ): string {
+		return (string) wp_parse_url( $url, PHP_URL_PATH ) . '?' . (string) wp_parse_url( $url, PHP_URL_QUERY );
+	}
 
-		$this->pending[ $url ] = array(
-			'host'    => $host,
-			'removal' => $removal,
+	/**
+	 * Whether the object is a post behind a password.
+	 *
+	 * @param string $object_type Object type.
+	 * @param int    $object_id   Object ID.
+	 * @return bool Protected.
+	 */
+	private function is_password_protected( string $object_type, int $object_id ): bool {
+		return 'post' === $object_type && '' !== (string) get_post_field( 'post_password', $object_id );
+	}
+
+	/**
+	 * The context the canonical and robots filters expect.
+	 *
+	 * @param array<string, mixed> $row            Indexable row.
+	 * @param string               $object_type    Object type.
+	 * @param string               $object_subtype Object subtype.
+	 * @param int                  $object_id      Object ID.
+	 * @return array<string, mixed> Context.
+	 */
+	private function context( array $row, string $object_type, string $object_subtype, int $object_id ): array {
+		return array(
+			'object_type'    => $object_type,
+			'object_subtype' => $object_subtype,
+			'object_id'      => $object_id,
+			'post_type'      => 'post' === $object_type ? (string) get_post_type( $object_id ) : '',
+			'permalink'      => (string) ( $row['permalink'] ?? '' ),
+			'row'            => $row,
+			'vars'           => array(),
 		);
-
-		if ( count( $this->pending ) >= self::BUFFER ) {
-			$this->flush();
-		}
 	}
 
 	/**
@@ -387,23 +503,10 @@ class IndexNow {
 	 * @return string URL.
 	 */
 	private function canonical_url( array $row, string $object_type, string $object_subtype, int $object_id ): string {
-		$permalink = (string) ( $row['permalink'] ?? '' );
-		$base      = ! empty( $row['canonical_url'] ) ? (string) $row['canonical_url'] : $permalink;
+		$base = ! empty( $row['canonical_url'] ) ? (string) $row['canonical_url'] : (string) ( $row['permalink'] ?? '' );
 
 		/** This filter is documented in includes/Meta/MetaOutput.php */
-		$url = apply_filters(
-			'taseo_canonical_url',
-			$base,
-			array(
-				'object_type'    => $object_type,
-				'object_subtype' => $object_subtype,
-				'object_id'      => $object_id,
-				'post_type'      => 'post' === $object_type ? (string) get_post_type( $object_id ) : '',
-				'permalink'      => $permalink,
-				'row'            => $row,
-				'vars'           => array(),
-			)
-		);
+		$url = apply_filters( 'taseo_canonical_url', $base, $this->context( $row, $object_type, $object_subtype, $object_id ) );
 
 		if ( ! is_string( $url ) || '' === $url ) {
 			return $base;
@@ -424,24 +527,56 @@ class IndexNow {
 			return;
 		}
 
-		$dropped       = $this->queue->add( $this->pending );
+		$urls          = $this->pending;
 		$this->pending = array();
 
-		if ( $dropped > 0 ) {
-			$this->log( '', $dropped, 'dropped: queue full' );
+		$this->enqueue( $urls );
+		$this->schedule( self::COLLECT_DELAY );
+	}
+
+	/**
+	 * Add to the queue and say what did not get in.
+	 *
+	 * @param array<string, array{host: string, removal: bool, type: string, subtype: string, id: int}> $urls Entries keyed by URL.
+	 * @return void
+	 */
+	private function enqueue( array $urls ): void {
+		$result = $this->queue->add( $urls );
+
+		if ( $result['dropped'] > 0 ) {
+			$this->log( '', $result['dropped'], 'dropped: queue full' );
 		}
 
-		if ( function_exists( 'as_has_scheduled_action' ) && ! as_has_scheduled_action( self::SUBMIT_HOOK, array(), 'taseo' ) ) {
-			$this->schedule( self::COLLECT_DELAY );
+		if ( $result['failed'] > 0 ) {
+			$this->log( '', $result['failed'], 'lost: queue write failed' );
+			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- a lost write is worth a server log line.
+			error_log( sprintf( 'The Another SEO: %d IndexNow URLs could not be written to the queue.', $result['failed'] ) );
 		}
 	}
 
 	/**
-	 * Submit one batch of one host.
+	 * Submit one batch of one host, unless a submission is already running.
 	 *
 	 * @return void
 	 */
 	public function submit(): void {
+		if ( ! $this->queue->lock() ) {
+			return;
+		}
+
+		try {
+			$this->submit_batch();
+		} finally {
+			$this->queue->unlock();
+		}
+	}
+
+	/**
+	 * One submission.
+	 *
+	 * @return void
+	 */
+	private function submit_batch(): void {
 		$backoff = get_option( self::BACKOFF_OPTION, array() );
 		$wait    = (int) ( $backoff['until'] ?? 0 ) - time();
 
@@ -465,21 +600,21 @@ class IndexNow {
 			}
 		}
 
-		$batch = $this->queue->next_batch( self::BATCH, $waiting );
+		$split = (array) get_option( self::SPLIT_OPTION, array() );
+		$batch = $this->queue->next_batch( min( self::BATCH, (int) ( $split['limit'] ?? self::BATCH ) ), $waiting );
 		$host  = $batch['host'];
-		$urls  = $batch['urls'];
 
-		if ( array() === $urls ) {
-			// Only held-back hosts are left: look again in an hour.
-			if ( array() !== $waiting && $this->queue->count() > 0 ) {
-				$this->schedule( HOUR_IN_SECONDS );
+		if ( array() === $batch['rows'] ) {
+			// Only URLs still settling, or of held-back hosts, are left.
+			if ( $this->queue->count() > 0 ) {
+				$this->schedule( self::COLLECT_DELAY );
 			}
 
 			return;
 		}
 
 		if ( ! $this->is_host_allowed( $host ) ) {
-			$this->drop( $host, $urls, 'skipped: not a production host' );
+			$this->drop( $host, array_keys( $batch['rows'] ), 'skipped: not a production host' );
 			return;
 		}
 
@@ -487,18 +622,82 @@ class IndexNow {
 
 		if ( $room <= 0 ) {
 			// A limit of zero: nothing of this host is ever sent.
-			$this->drop( $host, $urls, 'skipped: daily limit is 0' );
+			$this->drop( $host, array_keys( $batch['rows'] ), 'skipped: daily limit is 0' );
 			return;
 		}
 
-		$urls   = array_slice( $urls, 0, $room, true );
+		$urls = $this->check( array_slice( $batch['rows'], 0, $room, true ) );
+
+		if ( array() === $urls ) {
+			$this->carry_on();
+			return;
+		}
+
+		$this->post( $host, $key, $urls, $backoff, $split );
+	}
+
+	/**
+	 * Look at each URL again: what is no longer to be announced leaves the
+	 * queue, and a page whose canonical moved is queued under the new one.
+	 *
+	 * @param array<int, array{url: string, removal: bool, type: string, subtype: string, id: int}> $rows Claimed rows keyed by row ID.
+	 * @return array<int, string> URLs to send, keyed by row ID.
+	 */
+	private function check( array $rows ): array {
+		$urls  = array();
+		$stale = array();
+		$moved = array();
+
+		foreach ( $rows as $row_id => $row ) {
+			$url = $row['removal'] ? $row['url'] : $this->current_url( $row['type'], $row['subtype'], $row['id'] );
+
+			if ( $url === $row['url'] ) {
+				$urls[ $row_id ] = $url;
+				continue;
+			}
+
+			$stale[] = $row_id;
+
+			if ( '' !== $url ) {
+				$moved[ $url ] = array(
+					'host'    => strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) ),
+					'removal' => false,
+					'type'    => $row['type'],
+					'subtype' => $row['subtype'],
+					'id'      => $row['id'],
+				);
+			}
+		}
+
+		if ( array() !== $stale ) {
+			$this->queue->delete( $stale );
+		}
+
+		if ( array() !== $moved ) {
+			$this->enqueue( $moved );
+		}
+
+		return $urls;
+	}
+
+	/**
+	 * Send URLs and act on the answer.
+	 *
+	 * @param string               $host    Host.
+	 * @param string               $key     Key.
+	 * @param array<int, string>   $urls    URLs keyed by row ID.
+	 * @param mixed                $backoff Failure counts so far.
+	 * @param array<string, mixed> $split   Batch narrowing so far.
+	 * @return void
+	 */
+	private function post( string $host, string $key, array $urls, $backoff, array $split ): void {
 		$scheme = (string) wp_parse_url( (string) reset( $urls ), PHP_URL_SCHEME );
 		$path   = trim( (string) wp_parse_url( (string) home_url(), PHP_URL_PATH ), '/' );
 
 		$response = wp_remote_post(
 			self::ENDPOINT,
 			array(
-				'timeout' => 15, // phpcs:ignore WordPressVIPMinimum.Performance.RemoteRequestTimeout.timeout_timeout -- background job, up to 10,000 URLs.
+				'timeout' => 15, // phpcs:ignore WordPressVIPMinimum.Performance.RemoteRequestTimeout.timeout_timeout -- background job.
 				'headers' => array( 'Content-Type' => 'application/json; charset=utf-8' ),
 				'body'    => wp_json_encode(
 					array(
@@ -517,50 +716,83 @@ class IndexNow {
 			$this->queue->mark_sent( array_keys( $urls ) );
 			$this->count_sent( $host, count( $urls ) );
 			$this->log( $host, count( $urls ), (string) $code );
+			delete_option( self::SPLIT_OPTION );
 			$this->carry_on();
 			return;
 		}
 
-		// 400 and 422 say the request itself is wrong: sending it again cannot help.
 		if ( 400 === $code || 422 === $code ) {
-			$this->drop( $host, $urls, (string) $code );
+			$this->rejected( $host, $urls, $code, $split );
 			return;
 		}
 
-		$attempts = (int) ( $backoff['attempts'] ?? 0 ) + 1;
+		// A refused key is counted apart from rate limits and outages.
+		$counter             = 403 === $code ? 'refused' : 'attempts';
+		$backoff             = is_array( $backoff ) ? $backoff : array();
+		$backoff[ $counter ] = (int) ( $backoff[ $counter ] ?? 0 ) + 1;
 
 		// The key was not accepted: hold this host for a day and keep its URLs.
-		if ( 403 === $code && $attempts >= self::MAX_KEY_ATTEMPTS ) {
+		if ( 403 === $code && $backoff[ $counter ] >= self::MAX_KEY_ATTEMPTS ) {
 			$blocked          = $this->blocked_hosts();
 			$blocked[ $host ] = time() + DAY_IN_SECONDS;
 			update_option( self::BLOCKED_OPTION, $blocked, false );
-			delete_option( self::BACKOFF_OPTION );
 			$this->log( $host, count( $urls ), 'stopped: 403, key refused' );
 			$this->carry_on();
 			return;
 		}
 
-		if ( $attempts >= self::MAX_ATTEMPTS ) {
-			$this->drop( $host, $urls, 'given up: ' . $code );
+		if ( $backoff[ $counter ] >= self::MAX_ATTEMPTS ) {
+			$this->drop( $host, array_keys( $urls ), 'given up: ' . $code );
 			return;
 		}
 
-		$delay = min( DAY_IN_SECONDS, self::COLLECT_DELAY * ( 2 ** ( $attempts - 1 ) ) );
+		$delay = min( DAY_IN_SECONDS, self::COLLECT_DELAY * ( 2 ** ( $backoff[ $counter ] - 1 ) ) );
 
 		if ( ! is_wp_error( $response ) ) {
 			$delay = max( $delay, min( DAY_IN_SECONDS, (int) wp_remote_retrieve_header( $response, 'retry-after' ) ) );
 		}
 
-		update_option(
-			self::BACKOFF_OPTION,
-			array(
-				'attempts' => $attempts,
-				'until'    => time() + $delay,
-			),
-			false
-		);
+		$backoff['until'] = time() + $delay;
+		update_option( self::BACKOFF_OPTION, $backoff, false );
 		$this->log( $host, count( $urls ), 'retry: ' . $code );
 		$this->schedule( $delay );
+	}
+
+	/**
+	 * The request was called wrong: halve the batch to find the URL at fault,
+	 * and drop it once it is alone. When single URLs keep being rejected the
+	 * fault is not in them, and the batch is given up.
+	 *
+	 * @param string               $host  Host.
+	 * @param array<int, string>   $urls  URLs keyed by row ID.
+	 * @param int                  $code  HTTP status.
+	 * @param array<string, mixed> $split Batch narrowing so far.
+	 * @return void
+	 */
+	private function rejected( string $host, array $urls, int $code, array $split ): void {
+		$rejected = (int) ( $split['rejected'] ?? 0 );
+
+		if ( count( $urls ) > 1 && $rejected < self::MAX_REJECTED ) {
+			update_option(
+				self::SPLIT_OPTION,
+				array(
+					'limit'    => intdiv( count( $urls ), 2 ),
+					'rejected' => $rejected,
+				),
+				false
+			);
+			$this->log( $host, count( $urls ), 'split: ' . $code );
+			$this->carry_on();
+			return;
+		}
+
+		if ( 1 === count( $urls ) && $rejected + 1 < self::MAX_REJECTED ) {
+			update_option( self::SPLIT_OPTION, array( 'rejected' => $rejected + 1 ), false );
+		} else {
+			delete_option( self::SPLIT_OPTION );
+		}
+
+		$this->drop( $host, array_keys( $urls ), 'rejected: ' . $code );
 	}
 
 	/**
@@ -577,14 +809,14 @@ class IndexNow {
 	/**
 	 * Take a batch that will not be sent off the queue.
 	 *
-	 * @param string             $host   Host.
-	 * @param array<int, string> $urls   URLs keyed by row ID.
-	 * @param string             $result What happened.
+	 * @param string          $host   Host.
+	 * @param array<int, int> $ids    Row IDs.
+	 * @param string          $result What happened.
 	 * @return void
 	 */
-	private function drop( string $host, array $urls, string $result ): void {
-		$this->queue->delete( array_keys( $urls ) );
-		$this->log( $host, count( $urls ), $result );
+	private function drop( string $host, array $ids, string $result ): void {
+		$this->queue->delete( $ids );
+		$this->log( $host, count( $ids ), $result );
 		$this->carry_on();
 	}
 
@@ -652,15 +884,36 @@ class IndexNow {
 	}
 
 	/**
-	 * Schedule one submission.
+	 * Make sure one submission is pending no later than a delay from now. A
+	 * running one is not pending, so it can still schedule its successor.
 	 *
 	 * @param int $delay Seconds from now.
 	 * @return void
 	 */
 	private function schedule( int $delay ): void {
-		if ( function_exists( 'as_schedule_single_action' ) ) {
-			as_schedule_single_action( time() + $delay, self::SUBMIT_HOOK, array(), 'taseo' );
+		if ( ! function_exists( 'as_schedule_single_action' ) ) {
+			return;
 		}
+
+		$due = as_get_scheduled_actions(
+			array(
+				'hook'         => self::SUBMIT_HOOK,
+				'group'        => 'taseo',
+				'status'       => 'pending',
+				'date'         => gmdate( 'Y-m-d H:i:s', time() + $delay ),
+				'date_compare' => '<=',
+				'per_page'     => 1,
+			),
+			'ids'
+		);
+
+		if ( ! empty( $due ) ) {
+			return;
+		}
+
+		// Only a later one can be left: replace it.
+		as_unschedule_all_actions( self::SUBMIT_HOOK, array(), 'taseo' );
+		as_schedule_single_action( time() + $delay, self::SUBMIT_HOOK, array(), 'taseo' );
 	}
 
 	/**

@@ -119,6 +119,7 @@ class UninstallerTest extends TestCase {
 				'taseo_indexnow_daily',
 				'taseo_indexnow_db_version',
 				'taseo_indexnow_log',
+				'taseo_indexnow_split',
 				'taseo_needs_backfill',
 				'taseo_needs_rewrite_flush',
 				'taseo_settings',

@@ -258,7 +258,8 @@ class Plugin {
 				$c->get( 'settings' ),
 				$c->get( 'domain_registry' ),
 				$c->get( 'indexable_repository' ),
-				new IndexNowQueue()
+				new IndexNowQueue(),
+				$c->get( 'meta_output' )
 			)
 		);
 		$c->register(

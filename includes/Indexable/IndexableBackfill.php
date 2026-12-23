@@ -765,12 +765,13 @@ class IndexableBackfill {
 	 */
 	public function process_batch( string $key ): void {
 		/**
-		 * Fires before a backfill or rebuild step re-syncs its slice, so a
-		 * listener can tell those writes from real changes.
+		 * Fires before maintenance (a backfill or rebuild step, orphan
+		 * cleaning) writes rows, so a listener can tell those writes from
+		 * real changes.
 		 *
 		 * @since 1.11.0
 		 */
-		do_action( 'taseo_backfill_batch_started' );
+		do_action( 'taseo_maintenance_started' );
 
 		try {
 			$this->run_batch( $key );
@@ -780,7 +781,7 @@ class IndexableBackfill {
 			 *
 			 * @since 1.11.0
 			 */
-			do_action( 'taseo_backfill_batch_finished' );
+			do_action( 'taseo_maintenance_finished' );
 		}
 	}
 

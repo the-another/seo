@@ -859,8 +859,8 @@ class IndexableBackfillTest extends TestCase {
 	}
 
 	public function test_a_batch_is_bracketed_by_actions_even_when_there_is_nothing_to_do(): void {
-		Actions\expectDone( 'taseo_backfill_batch_started' )->once();
-		Actions\expectDone( 'taseo_backfill_batch_finished' )->once();
+		Actions\expectDone( 'taseo_maintenance_started' )->once();
+		Actions\expectDone( 'taseo_maintenance_finished' )->once();
 
 		$this->backfill->process_batch( 'posts:post' );
 	}

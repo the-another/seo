@@ -93,6 +93,26 @@ class OrphanCleaner {
 	 * @throws RuntimeException When a provider owning existing rows looks inactive.
 	 */
 	public function clean( bool $dry_run = false, ?string $only = null ): array {
+		/** This action is documented in includes/Indexable/IndexableBackfill.php */
+		do_action( 'taseo_maintenance_started' );
+
+		try {
+			return $this->run( $dry_run, $only );
+		} finally {
+			/** This action is documented in includes/Indexable/IndexableBackfill.php */
+			do_action( 'taseo_maintenance_finished' );
+		}
+	}
+
+	/**
+	 * The cleaning itself.
+	 *
+	 * @param bool        $dry_run Count without deleting.
+	 * @param string|null $only    One category key, or null for all.
+	 * @return array{rows: int, duplicates: int, files: int, skipped: array<int, string>} Counts.
+	 * @throws RuntimeException When a provider owning existing rows looks inactive.
+	 */
+	private function run( bool $dry_run, ?string $only ): array {
 		$result = array(
 			'rows'       => 0,
 			'duplicates' => 0,

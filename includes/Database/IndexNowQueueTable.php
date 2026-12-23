@@ -61,6 +61,11 @@ class IndexNowQueueTable {
 			host VARCHAR(191) NOT NULL,
 			url TEXT NOT NULL,
 			removal TINYINT(1) NOT NULL DEFAULT 0,
+			object_type VARCHAR(16) NOT NULL DEFAULT '',
+			object_subtype VARCHAR(64) NOT NULL DEFAULT '',
+			object_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			queued_at BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			claimed TINYINT(1) NOT NULL DEFAULT 0,
 			sent_at BIGINT UNSIGNED NOT NULL DEFAULT 0,
 			PRIMARY KEY  (id),
 			UNIQUE KEY url_hash (url_hash),
@@ -79,7 +84,16 @@ class IndexNowQueueTable {
 
 			dbDelta( self::get_schema() );
 
-			update_option( self::DB_VERSION_OPTION, self::DB_VERSION );
+			// Only a table that is really there counts: a failed CREATE is
+			// tried again on the next request.
+			global $wpdb;
+
+			$table_name = self::get_table_name();
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table_name ) ) ) === $table_name ) {
+				update_option( self::DB_VERSION_OPTION, self::DB_VERSION );
+			}
 		}
 	}
 

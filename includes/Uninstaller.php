@@ -80,6 +80,7 @@ class Uninstaller {
 		IndexNow::BACKOFF_OPTION,
 		IndexNow::DAILY_OPTION,
 		IndexNow::BLOCKED_OPTION,
+		IndexNow::SPLIT_OPTION,
 	);
 
 	/**

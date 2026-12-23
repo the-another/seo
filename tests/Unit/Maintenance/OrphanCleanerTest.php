@@ -82,6 +82,14 @@ class OrphanCleanerTest extends TestCase {
 		parent::tearDown();
 	}
 
+	public function test_cleaning_is_marked_as_maintenance(): void {
+		$this->stub_row_scan( array() );
+		Monkey\Actions\expectDone( 'taseo_maintenance_started' )->once();
+		Monkey\Actions\expectDone( 'taseo_maintenance_finished' )->once();
+
+		$this->assertSame( 0, $this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS )['rows'] );
+	}
+
 	/**
 	 * @param array<int, array<string, mixed>> $rows
 	 */
