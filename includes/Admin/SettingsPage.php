@@ -1185,19 +1185,18 @@ class SettingsPage {
 
 			$blocked = get_option( IndexNow::BLOCKED_OPTION, array() );
 
-			foreach ( is_array( $blocked ) ? $blocked : array() as $host => $until ) {
-				if ( (int) $until > time() ) {
-					printf(
-						'<p><strong>%s</strong></p>',
-						esc_html(
-							sprintf(
-								/* translators: %s: host name. */
-								__( 'IndexNow refused the key for %s. Check that the key file opens on that domain; it is tried again within a day.', 'the-another-seo' ),
-								(string) $host
-							)
-						)
-					);
+			foreach ( is_array( $blocked ) ? $blocked : array() as $host => $entry ) {
+				if ( (int) ( $entry['until'] ?? 0 ) <= time() ) {
+					continue;
 				}
+
+				$message = 403 === (int) ( $entry['code'] ?? 0 )
+					/* translators: %s: host name. */
+					? __( 'IndexNow refused the key for %s. Check that the key file opens on that domain; it is tried again within a day.', 'the-another-seo' )
+					/* translators: %s: host name. */
+					: __( 'IndexNow keeps rejecting requests for %s. Its URLs are kept and tried again within a day.', 'the-another-seo' );
+
+				printf( '<p><strong>%s</strong></p>', esc_html( sprintf( $message, (string) $host ) ) );
 			}
 
 			$log = get_option( IndexNow::LOG_OPTION, array() );

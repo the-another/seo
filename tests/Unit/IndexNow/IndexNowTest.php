@@ -367,6 +367,8 @@ class IndexNowTest extends TestCase {
 		Functions\expect( 'wp_remote_post' )->never();
 
 		$this->indexnow->submit();
+
+		$this->assertSame( array( 60 ), $this->delays );
 	}
 
 	/**
@@ -434,7 +436,65 @@ class IndexNowTest extends TestCase {
 		$this->queue->shouldReceive( 'delete' )->once()->with( array( 1 ) );
 
 		$this->indexnow->submit();
-		$this->assertSame( 1, $this->options[ IndexNow::SPLIT_OPTION ]['rejected'] );
+		$this->assertSame( 1, $this->options[ IndexNow::SPLIT_OPTION ]['rejected']['example.com'] );
+	}
+
+	public function test_a_constant_rejection_holds_the_host_and_keeps_its_urls(): void {
+		$waiting = array( 1, 2, 3, 4, 5, 6 );
+		$dropped = array();
+		$posts   = 0;
+		$this->answer( 422, array( 1 => 'a', 2 => 'b', 3 => 'c', 4 => 'd', 5 => 'e', 6 => 'f' ) );
+		$this->queue->shouldReceive( 'next_batch' )->andReturnUsing(
+			function ( int $limit, array $excluded ) use ( &$waiting ): array {
+				$rows = array();
+
+				foreach ( in_array( 'example.com', $excluded, true ) ? array() : array_slice( $waiting, 0, $limit ) as $id ) {
+					$rows[ $id ] = array(
+						'url'     => 'https://example.com/' . $id . '/',
+						'removal' => true,
+						'type'    => 'post',
+						'subtype' => 'product',
+						'id'      => $id,
+					);
+				}
+
+				return array(
+					'host' => array() === $rows ? '' : 'example.com',
+					'rows' => $rows,
+				);
+			}
+		);
+		$this->queue->shouldReceive( 'delete' )->andReturnUsing(
+			function ( array $ids ) use ( &$waiting, &$dropped ): void {
+				$dropped = array_merge( $dropped, $ids );
+				$waiting = array_values( array_diff( $waiting, $ids ) );
+			}
+		);
+		$this->queue->shouldReceive( 'count' )->andReturnUsing( fn(): int => count( $waiting ) );
+		Functions\when( 'wp_remote_post' )->alias(
+			function () use ( &$posts ): array {
+				++$posts;
+				return array();
+			}
+		);
+
+		for ( $run = 0; $run < 40; $run++ ) {
+			$this->indexnow->submit();
+		}
+
+		$this->assertSame( array( 1, 2 ), $dropped );
+		$this->assertSame( 422, $this->indexnow->blocked_hosts()['example.com']['code'] );
+		$this->assertLessThan( 12, $posts );
+		$this->assertArrayNotHasKey( IndexNow::SPLIT_OPTION, $this->options );
+	}
+
+	public function test_the_removal_of_a_noindex_page_is_not_announced(): void {
+		$this->repository->shouldReceive( 'find' )->andReturn( $this->row( 'a', array( 'robots_noindex' => '1' ) ) );
+		$this->queue->shouldNotReceive( 'add' );
+
+		$this->indexnow->handle_deleting( 'post', 'product', 1 );
+		$this->indexnow->handle_writing( 'post', 'product', 1, array( 'is_indexable' => false ) );
+		$this->indexnow->flush();
 	}
 
 	public function test_a_refused_key_stops_after_three_tries_counted_apart_from_rate_limits(): void {

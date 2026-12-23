@@ -24,7 +24,7 @@ class IndexNowQueueTable {
 	 *
 	 * @var string
 	 */
-	public const DB_VERSION = '1.0.0';
+	public const DB_VERSION = '1.1.0';
 
 	/**
 	 * Version option name.

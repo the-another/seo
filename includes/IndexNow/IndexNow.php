@@ -76,15 +76,16 @@ class IndexNow {
 	private const MAX_KEY_ATTEMPTS = 3;
 
 	/**
-	 * Option narrowing the batch after the service rejected one.
+	 * Option narrowing the batch after the service rejected one, and counting
+	 * the single URLs rejected in a row per host.
 	 *
 	 * @var string
 	 */
 	public const SPLIT_OPTION = 'taseo_indexnow_split';
 
 	/**
-	 * Single URLs rejected in a row after which the whole request is taken to
-	 * be at fault.
+	 * Single URLs of a host rejected in a row after which the request, not the
+	 * URL, is taken to be at fault.
 	 *
 	 * @var int
 	 */
@@ -367,6 +368,12 @@ class IndexNow {
 			return;
 		}
 
+		// A noindex page was never announced, so neither is its removal. One
+		// being published is judged when it is sent, after its fields are saved.
+		if ( $removal && $this->is_noindex( $row, $object_type, $object_subtype, $object_id ) ) {
+			return;
+		}
+
 		// The page's own address: on the domain the site gives it, but never
 		// the other page a hand-set canonical names.
 		$permalink = (string) ( $row['permalink'] ?? '' );
@@ -411,13 +418,26 @@ class IndexNow {
 			return '';
 		}
 
-		$robots = $this->meta->resolve_robots( $this->context( $row, $object_type, $object_subtype, $object_id ) );
-
-		if ( array() !== array_intersect( array( 'noindex', 'none' ), $robots ) ) {
+		if ( $this->is_noindex( $row, $object_type, $object_subtype, $object_id ) ) {
 			return '';
 		}
 
 		return $this->announceable( $this->canonical_url( $row, $object_type, $object_subtype, $object_id ), $object_type, $object_subtype, $object_id );
+	}
+
+	/**
+	 * Whether the page asks not to be indexed, `taseo_robots` included.
+	 *
+	 * @param array<string, mixed> $row            Indexable row.
+	 * @param string               $object_type    Object type.
+	 * @param string               $object_subtype Object subtype.
+	 * @param int                  $object_id      Object ID.
+	 * @return bool Noindex.
+	 */
+	private function is_noindex( array $row, string $object_type, string $object_subtype, int $object_id ): bool {
+		$robots = $this->meta->resolve_robots( $this->context( $row, $object_type, $object_subtype, $object_id ) );
+
+		return array() !== array_intersect( array( 'noindex', 'none' ), $robots );
 	}
 
 	/**
@@ -561,6 +581,8 @@ class IndexNow {
 	 */
 	public function submit(): void {
 		if ( ! $this->queue->lock() ) {
+			// This job is used up: leave another so the queue is not stranded.
+			$this->schedule( self::BATCH_DELAY );
 			return;
 		}
 
@@ -716,7 +738,8 @@ class IndexNow {
 			$this->queue->mark_sent( array_keys( $urls ) );
 			$this->count_sent( $host, count( $urls ) );
 			$this->log( $host, count( $urls ), (string) $code );
-			delete_option( self::SPLIT_OPTION );
+			unset( $split['limit'], $split['rejected'][ $host ] );
+			$this->save_split( $split );
 			$this->carry_on();
 			return;
 		}
@@ -733,9 +756,7 @@ class IndexNow {
 
 		// The key was not accepted: hold this host for a day and keep its URLs.
 		if ( 403 === $code && $backoff[ $counter ] >= self::MAX_KEY_ATTEMPTS ) {
-			$blocked          = $this->blocked_hosts();
-			$blocked[ $host ] = time() + DAY_IN_SECONDS;
-			update_option( self::BLOCKED_OPTION, $blocked, false );
+			$this->hold( $host, $code );
 			$this->log( $host, count( $urls ), 'stopped: 403, key refused' );
 			$this->carry_on();
 			return;
@@ -760,8 +781,8 @@ class IndexNow {
 
 	/**
 	 * The request was called wrong: halve the batch to find the URL at fault,
-	 * and drop it once it is alone. When single URLs keep being rejected the
-	 * fault is not in them, and the batch is given up.
+	 * and drop it once it is alone. When single URLs of a host keep being
+	 * rejected the fault is not in them: hold the host and keep its URLs.
 	 *
 	 * @param string               $host  Host.
 	 * @param array<int, string>   $urls  URLs keyed by row ID.
@@ -770,40 +791,73 @@ class IndexNow {
 	 * @return void
 	 */
 	private function rejected( string $host, array $urls, int $code, array $split ): void {
-		$rejected = (int) ( $split['rejected'] ?? 0 );
-
-		if ( count( $urls ) > 1 && $rejected < self::MAX_REJECTED ) {
-			update_option(
-				self::SPLIT_OPTION,
-				array(
-					'limit'    => intdiv( count( $urls ), 2 ),
-					'rejected' => $rejected,
-				),
-				false
-			);
+		if ( count( $urls ) > 1 ) {
+			$split['limit'] = intdiv( count( $urls ), 2 );
+			$this->save_split( $split );
 			$this->log( $host, count( $urls ), 'split: ' . $code );
 			$this->carry_on();
 			return;
 		}
 
-		if ( 1 === count( $urls ) && $rejected + 1 < self::MAX_REJECTED ) {
-			update_option( self::SPLIT_OPTION, array( 'rejected' => $rejected + 1 ), false );
-		} else {
-			delete_option( self::SPLIT_OPTION );
+		unset( $split['limit'] );
+		$rejected = (int) ( $split['rejected'][ $host ] ?? 0 ) + 1;
+
+		if ( $rejected < self::MAX_REJECTED ) {
+			$split['rejected'][ $host ] = $rejected;
+			$this->save_split( $split );
+			$this->drop( $host, array_keys( $urls ), 'rejected: ' . $code );
+			return;
 		}
 
-		$this->drop( $host, array_keys( $urls ), 'rejected: ' . $code );
+		unset( $split['rejected'][ $host ] );
+		$this->save_split( $split );
+		$this->hold( $host, $code );
+		$this->log( $host, count( $urls ), 'stopped: ' . $code . ', requests rejected' );
+		$this->carry_on();
 	}
 
 	/**
-	 * Hosts held back after their key was refused.
+	 * Store the batch narrowing, or forget it when there is nothing to keep.
 	 *
-	 * @return array<string, int> Time each waits until, keyed by host.
+	 * @param array<string, mixed> $split Batch narrowing.
+	 * @return void
+	 */
+	private function save_split( array $split ): void {
+		$split = array_filter( $split );
+
+		if ( array() === $split ) {
+			delete_option( self::SPLIT_OPTION );
+			return;
+		}
+
+		update_option( self::SPLIT_OPTION, $split, false );
+	}
+
+	/**
+	 * Send nothing of a host for a day.
+	 *
+	 * @param string $host Host.
+	 * @param int    $code Status that caused it.
+	 * @return void
+	 */
+	private function hold( string $host, int $code ): void {
+		$blocked          = $this->blocked_hosts();
+		$blocked[ $host ] = array(
+			'until' => time() + DAY_IN_SECONDS,
+			'code'  => $code,
+		);
+		update_option( self::BLOCKED_OPTION, $blocked, false );
+	}
+
+	/**
+	 * Hosts held back after the service refused their key or their requests.
+	 *
+	 * @return array<string, array{until: int, code: int}> Entries keyed by host.
 	 */
 	public function blocked_hosts(): array {
 		$blocked = get_option( self::BLOCKED_OPTION, array() );
 
-		return array_filter( is_array( $blocked ) ? $blocked : array(), static fn( $until ): bool => (int) $until > time() );
+		return array_filter( is_array( $blocked ) ? $blocked : array(), static fn( $entry ): bool => (int) ( $entry['until'] ?? 0 ) > time() );
 	}
 
 	/**
