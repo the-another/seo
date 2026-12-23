@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- IndexNow support, off by default (Settings, Sitemap tab). Published, changed and removed URLs are queued and submitted in batches of up to 10,000 per host, with backoff when the service refuses. The key file is served at `/{key}.txt` on every announced host. Only production hosts are announced: not when the environment type is anything but `production`, search engines are discouraged, or the host looks like a local or test copy (`beta.`, `staging.`, `dev.` and similar). Filters: `taseo_indexnow_url`, `taseo_indexnow_host_allowed`; new action `taseo_indexable_writing`. ([#4](https://github.com/the-another/seo/issues/4))
+- IndexNow support, off by default (Settings, Sitemap tab). Published, changed and removed pages are announced by their canonical URL (`taseo_canonical_url` applies), in batches of up to 10,000 per host, with backoff when the service refuses. A URL is sent at most once a day unless it is removed, at most 50,000 per host and day (`taseo_indexnow_daily_limit`), removals first, and backfill or rebuild steps announce nothing. The key file is served at `/{key}.txt` on every announced host. Only production hosts are announced: not when the environment type is anything but `production`, search engines are discouraged, or the host looks like a local or test copy (`beta.`, `staging.`, `dev.` and similar). Filters: `taseo_indexnow_url`, `taseo_indexnow_host_allowed`; new actions `taseo_indexable_writing`, `taseo_backfill_batch_started` and `taseo_backfill_batch_finished`. ([#4](https://github.com/the-another/seo/issues/4))
 
 ## [1.10.1] - 2026-12-19
 

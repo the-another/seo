@@ -13,7 +13,8 @@ namespace TheAnother\Plugin\SEO\Database;
  *
  * Owns wp_taseo_indexnow_queue: the URLs waiting to be submitted. A table and
  * not an option, because importers write from several processes at once and
- * the unique hash makes a URL wait only once however often it changes. It is
+ * the unique hash makes a URL wait only once however often it changes. A sent
+ * row stays for a day (sent_at set), so the same URL is not sent again. It is
  * created only once IndexNow is switched on.
  */
 class IndexNowQueueTable {
@@ -59,9 +60,11 @@ class IndexNowQueueTable {
 			url_hash CHAR(32) NOT NULL,
 			host VARCHAR(191) NOT NULL,
 			url TEXT NOT NULL,
+			removal TINYINT(1) NOT NULL DEFAULT 0,
+			sent_at BIGINT UNSIGNED NOT NULL DEFAULT 0,
 			PRIMARY KEY  (id),
 			UNIQUE KEY url_hash (url_hash),
-			KEY host (host)
+			KEY pending (sent_at, removal, host)
 		) {$charset_collate};";
 	}
 

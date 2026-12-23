@@ -78,6 +78,8 @@ class Uninstaller {
 		MethodMigration::NOTICE_OPTION,
 		IndexNow::LOG_OPTION,
 		IndexNow::BACKOFF_OPTION,
+		IndexNow::DAILY_OPTION,
+		IndexNow::BLOCKED_OPTION,
 	);
 
 	/**

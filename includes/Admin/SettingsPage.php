@@ -1183,6 +1183,23 @@ class SettingsPage {
 				esc_html( $url )
 			);
 
+			$blocked = get_option( IndexNow::BLOCKED_OPTION, array() );
+
+			foreach ( is_array( $blocked ) ? $blocked : array() as $host => $until ) {
+				if ( (int) $until > time() ) {
+					printf(
+						'<p><strong>%s</strong></p>',
+						esc_html(
+							sprintf(
+								/* translators: %s: host name. */
+								__( 'IndexNow refused the key for %s. Check that the key file opens on that domain; it is tried again within a day.', 'the-another-seo' ),
+								(string) $host
+							)
+						)
+					);
+				}
+			}
+
 			$log = get_option( IndexNow::LOG_OPTION, array() );
 
 			foreach ( is_array( $log ) ? array_slice( $log, 0, 5 ) : array() as $entry ) {

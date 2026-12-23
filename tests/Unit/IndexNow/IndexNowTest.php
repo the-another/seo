@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace TheAnother\Plugin\SEO\Tests\IndexNow;
 
 use Brain\Monkey;
+use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
 use Mockery;
 use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
@@ -49,6 +50,12 @@ class IndexNowTest extends TestCase {
 			define( 'DAY_IN_SECONDS', 86400 );
 		}
 
+		if ( ! defined( 'HOUR_IN_SECONDS' ) ) {
+			define( 'HOUR_IN_SECONDS', 3600 );
+		}
+
+		Functions\when( 'get_post_type' )->justReturn( 'product' );
+
 		Functions\when( 'wp_get_environment_type' )->alias( fn() => $this->environment );
 		Functions\when( 'get_option' )->alias( fn( string $name, $fallback = false ) => $this->options[ $name ] ?? $fallback );
 		Functions\when( 'update_option' )->alias(
@@ -82,7 +89,7 @@ class IndexNowTest extends TestCase {
 		$this->queue      = Mockery::mock( IndexNowQueue::class );
 
 		$this->settings->shouldReceive( 'get_indexnow_key' )->andReturn( self::KEY )->byDefault();
-		$this->domains->shouldReceive( 'get_hosts' )->andReturn( array( 'example.com', 'beta.example.com', 'shop.local', '10.0.0.1' ) );
+		$this->domains->shouldReceive( 'get_hosts' )->andReturn( array( 'example.com', 'beta.example.com', 'shop.local', '10.0.0.1', 'farm.com' ) );
 
 		$this->indexnow = new IndexNow( $this->settings, $this->domains, $this->repository, $this->queue );
 	}
@@ -146,9 +153,9 @@ class IndexNowTest extends TestCase {
 
 		$this->queue->shouldReceive( 'add' )->once()->with(
 			array(
-				'https://example.com/new/'     => 'example.com',
-				'https://example.com/trashed/' => 'example.com',
-				'https://example.com/deleted/' => 'example.com',
+				'https://example.com/new/'     => $this->entry( 'example.com', false ),
+				'https://example.com/trashed/' => $this->entry( 'example.com', true ),
+				'https://example.com/deleted/' => $this->entry( 'example.com', true ),
 			)
 		)->andReturn( 0 );
 
@@ -164,6 +171,88 @@ class IndexNowTest extends TestCase {
 		$this->indexnow->handle_synced( 'post', 'product', 1, false );
 		$this->indexnow->handle_writing( 'post', 'product', 1, array( 'permalink' => 'https://example.com/a/', 'is_indexable' => true ) );
 		$this->indexnow->flush();
+	}
+
+	/**
+	 * A queued entry.
+	 */
+	private function entry( string $host, bool $removal ): array {
+		return array(
+			'host'    => $host,
+			'removal' => $removal,
+		);
+	}
+
+	public function test_the_canonical_home_is_announced_not_the_permalink(): void {
+		$row = array(
+			'permalink'    => 'https://example.com/lot/tractor/',
+			'is_indexable' => '1',
+		);
+		$this->repository->shouldReceive( 'find' )->andReturn( $row );
+		Filters\expectApplied( 'taseo_canonical_url' )->once()->andReturnUsing(
+			function ( string $url, array $ctx ): string {
+				$this->assertSame( 'aucteeno_item__farm', $ctx['object_subtype'] );
+				$this->assertSame( 'product', $ctx['post_type'] );
+				return str_replace( 'example.com', 'mbgs-pinned.farm.com', $url );
+			}
+		);
+		$this->queue->shouldReceive( 'add' )->once()->with( array( 'https://farm.com/lot/tractor/' => $this->entry( 'farm.com', false ) ) )->andReturn( 0 );
+
+		$this->indexnow->handle_synced( 'post', 'aucteeno_item__farm', 5 );
+		$this->indexnow->flush();
+	}
+
+	public function test_a_home_move_announces_the_old_home_as_removed(): void {
+		$this->repository->shouldReceive( 'find' )->with( 'post', 'aucteeno_item__farm', 5 )->andReturn(
+			array(
+				'permalink'    => 'https://example.com/lot/a/',
+				'is_indexable' => '1',
+			)
+		);
+		Filters\expectApplied( 'taseo_canonical_url' )->andReturn( 'https://farm.com/lot/a/' );
+		$this->queue->shouldReceive( 'add' )->once()->with( array( 'https://farm.com/lot/a/' => $this->entry( 'farm.com', true ) ) )->andReturn( 0 );
+
+		// What purge_stale_subtypes() leads to: the old subtype's row is deleted.
+		$this->indexnow->handle_deleting( 'post', 'aucteeno_item__farm', 5 );
+		$this->indexnow->flush();
+	}
+
+	public function test_a_hand_set_canonical_on_another_site_is_not_announced(): void {
+		$this->repository->shouldReceive( 'find' )->andReturn(
+			array(
+				'permalink'     => 'https://example.com/a/',
+				'canonical_url' => 'https://elsewhere.com/a/',
+				'is_indexable'  => '1',
+			)
+		);
+		$this->queue->shouldNotReceive( 'add' );
+
+		$this->indexnow->handle_synced( 'post', 'product', 1 );
+		$this->indexnow->flush();
+	}
+
+	public function test_a_backfill_step_announces_nothing(): void {
+		$this->repository->shouldReceive( 'find' )->andReturn( array( 'permalink' => 'https://example.com/a/', 'is_indexable' => '1' ) );
+		$this->queue->shouldReceive( 'add' )->once()->andReturn( 0 );
+
+		$this->indexnow->start_backfill();
+		$this->indexnow->handle_synced( 'post', 'product', 1 );
+		$this->indexnow->handle_writing( 'post', 'product', 1, array( 'is_indexable' => false ) );
+		$this->indexnow->handle_deleting( 'post', 'product', 1 );
+		$this->indexnow->flush();
+		$this->indexnow->finish_backfill();
+
+		$this->indexnow->handle_synced( 'post', 'product', 1 );
+		$this->indexnow->flush();
+	}
+
+	public function test_a_non_production_install_hooks_nothing(): void {
+		$this->environment = 'staging';
+		$this->settings->shouldReceive( 'is_indexnow_enabled' )->andReturn( true );
+		$hooks = Mockery::mock( HookManager::class );
+		$hooks->shouldNotReceive( 'register_action' );
+
+		$this->indexnow->init( $hooks );
 	}
 
 	/**
@@ -191,7 +280,7 @@ class IndexNowTest extends TestCase {
 				return array();
 			}
 		);
-		$this->queue->shouldReceive( 'delete' )->once()->with( array( 7 ) );
+		$this->queue->shouldReceive( 'mark_sent' )->once()->with( array( 7 ) );
 		$this->queue->shouldReceive( 'count' )->andReturn( 0 );
 
 		$this->indexnow->submit();
@@ -211,6 +300,42 @@ class IndexNowTest extends TestCase {
 
 		$this->assertSame( 1, $this->options[ IndexNow::BACKOFF_OPTION ]['attempts'] );
 		$this->assertCount( 2, $this->delays );
+	}
+
+	public function test_the_daily_limit_holds_a_host_back(): void {
+		$this->options[ IndexNow::DAILY_OPTION ] = array(
+			'day'   => gmdate( 'Y-m-d' ),
+			'hosts' => array( 'example.com' => 50000 ),
+		);
+		$this->queue->shouldReceive( 'next_batch' )->once()->with( 10000, array( 'example.com' ) )->andReturn(
+			array(
+				'host' => '',
+				'urls' => array(),
+			)
+		);
+		$this->queue->shouldReceive( 'count' )->andReturn( 3 );
+		Functions\expect( 'wp_remote_post' )->never();
+
+		$this->indexnow->submit();
+
+		$this->assertCount( 1, $this->delays );
+	}
+
+	public function test_a_refused_key_stops_after_three_tries_and_keeps_the_urls(): void {
+		$this->answer( 403 );
+		Functions\expect( 'wp_remote_post' )->times( 3 )->andReturn( array() );
+		$this->queue->shouldNotReceive( 'delete' );
+		$this->queue->shouldReceive( 'count' )->andReturn( 1 );
+
+		for ( $try = 0; $try < 3; $try++ ) {
+			$this->indexnow->submit();
+
+			if ( isset( $this->options[ IndexNow::BACKOFF_OPTION ] ) ) {
+				$this->options[ IndexNow::BACKOFF_OPTION ]['until'] = 0;
+			}
+		}
+
+		$this->assertArrayHasKey( 'example.com', $this->indexnow->blocked_hosts() );
 	}
 
 	public function test_a_queued_test_host_is_discarded_without_a_request(): void {

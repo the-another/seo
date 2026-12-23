@@ -47,6 +47,34 @@ class IndexNow {
 	public const BACKOFF_OPTION = 'taseo_indexnow_backoff';
 
 	/**
+	 * Option counting what was submitted today, per host.
+	 *
+	 * @var string
+	 */
+	public const DAILY_OPTION = 'taseo_indexnow_daily';
+
+	/**
+	 * Option holding the hosts whose key was refused, and until when they wait.
+	 *
+	 * @var string
+	 */
+	public const BLOCKED_OPTION = 'taseo_indexnow_blocked';
+
+	/**
+	 * Most URLs submitted per host and UTC day, unless filtered.
+	 *
+	 * @var int
+	 */
+	private const DAILY_LIMIT = 50000;
+
+	/**
+	 * Refusals of the key after which a host waits a day.
+	 *
+	 * @var int
+	 */
+	private const MAX_KEY_ATTEMPTS = 3;
+
+	/**
 	 * Shared endpoint; the engines taking part share what it receives.
 	 *
 	 * @var string
@@ -96,11 +124,18 @@ class IndexNow {
 	private const LOG_SIZE = 20;
 
 	/**
-	 * URLs collected in this request: host keyed by URL.
+	 * URLs collected in this request.
 	 *
-	 * @var array<string, string>
+	 * @var array<string, array{host: string, removal: bool}>
 	 */
 	private array $pending = array();
+
+	/**
+	 * Backfill steps running: their writes are not news.
+	 *
+	 * @var int
+	 */
+	private int $backfilling = 0;
 
 	/**
 	 * Constructor.
@@ -125,7 +160,8 @@ class IndexNow {
 	 * @return void
 	 */
 	public function init( HookManager $hook_manager ): void {
-		if ( ! $this->settings->is_indexnow_enabled() ) {
+		// A test copy gets no table, no key file and no requests at all.
+		if ( ! $this->settings->is_indexnow_enabled() || ! $this->is_production() ) {
 			return;
 		}
 
@@ -135,8 +171,37 @@ class IndexNow {
 		$hook_manager->register_action( 'taseo_indexable_writing', array( $this, 'handle_writing' ), 10, 4 );
 		$hook_manager->register_action( 'taseo_indexable_synced', array( $this, 'handle_synced' ), 10, 4 );
 		$hook_manager->register_action( 'taseo_indexable_deleting', array( $this, 'handle_deleting' ), 10, 3 );
+		$hook_manager->register_action( 'taseo_backfill_batch_started', array( $this, 'start_backfill' ), 10, 0 );
+		$hook_manager->register_action( 'taseo_backfill_batch_finished', array( $this, 'finish_backfill' ), 10, 0 );
 		$hook_manager->register_action( 'shutdown', array( $this, 'flush' ), 10, 0 );
 		$hook_manager->register_action( self::SUBMIT_HOOK, array( $this, 'submit' ), 10, 0 );
+	}
+
+	/**
+	 * A backfill or rebuild step began.
+	 *
+	 * @return void
+	 */
+	public function start_backfill(): void {
+		++$this->backfilling;
+	}
+
+	/**
+	 * A backfill or rebuild step ended.
+	 *
+	 * @return void
+	 */
+	public function finish_backfill(): void {
+		$this->backfilling = max( 0, $this->backfilling - 1 );
+	}
+
+	/**
+	 * Whether this install is a production site that wants to be found.
+	 *
+	 * @return bool Production.
+	 */
+	private function is_production(): bool {
+		return 'production' === wp_get_environment_type() && '0' !== (string) get_option( 'blog_public', '1' );
 	}
 
 	/**
@@ -148,7 +213,7 @@ class IndexNow {
 	public function is_host_allowed( string $host ): bool {
 		$host = DomainRegistry::normalize_host( $host );
 
-		if ( '' === $host || 'production' !== wp_get_environment_type() || '0' === (string) get_option( 'blog_public', '1' ) ) {
+		if ( '' === $host || ! $this->is_production() ) {
 			return false;
 		}
 
@@ -209,6 +274,10 @@ class IndexNow {
 	 * @return void
 	 */
 	public function handle_writing( string $object_type, string $object_subtype, int $object_id, array $fields ): void {
+		if ( $this->backfilling > 0 ) {
+			return;
+		}
+
 		$row = $this->repository->find( $object_type, $object_subtype, $object_id );
 
 		if ( null === $row || empty( $row['is_indexable'] ) ) {
@@ -216,7 +285,7 @@ class IndexNow {
 		}
 
 		if ( empty( $fields['is_indexable'] ) || (string) ( $fields['permalink'] ?? '' ) !== (string) $row['permalink'] ) {
-			$this->collect( $row, $object_type, $object_subtype, $object_id );
+			$this->collect( $row, $object_type, $object_subtype, $object_id, true );
 		}
 	}
 
@@ -230,14 +299,14 @@ class IndexNow {
 	 * @return void
 	 */
 	public function handle_synced( string $object_type, string $object_subtype, int $object_id, bool $changed = true ): void {
-		if ( ! $changed ) {
+		if ( ! $changed || $this->backfilling > 0 ) {
 			return;
 		}
 
 		$row = $this->repository->find( $object_type, $object_subtype, $object_id );
 
 		if ( null !== $row && ! empty( $row['is_indexable'] ) && empty( $row['robots_noindex'] ) ) {
-			$this->collect( $row, $object_type, $object_subtype, $object_id );
+			$this->collect( $row, $object_type, $object_subtype, $object_id, false );
 		}
 	}
 
@@ -250,10 +319,14 @@ class IndexNow {
 	 * @return void
 	 */
 	public function handle_deleting( string $object_type, string $object_subtype, int $object_id ): void {
+		if ( $this->backfilling > 0 ) {
+			return;
+		}
+
 		$row = $this->repository->find( $object_type, $object_subtype, $object_id );
 
 		if ( null !== $row && ! empty( $row['is_indexable'] ) ) {
-			$this->collect( $row, $object_type, $object_subtype, $object_id );
+			$this->collect( $row, $object_type, $object_subtype, $object_id, true );
 		}
 	}
 
@@ -264,18 +337,18 @@ class IndexNow {
 	 * @param string               $object_type    Object type.
 	 * @param string               $object_subtype Object subtype.
 	 * @param int                  $object_id      Object ID.
+	 * @param bool                 $removal        Whether the URL is going away.
 	 * @return void
 	 */
-	private function collect( array $row, string $object_type, string $object_subtype, int $object_id ): void {
-		$url = ! empty( $row['canonical_url'] ) ? (string) $row['canonical_url'] : (string) ( $row['permalink'] ?? '' );
+	private function collect( array $row, string $object_type, string $object_subtype, int $object_id, bool $removal ): void {
+		$url = $this->canonical_url( $row, $object_type, $object_subtype, $object_id );
 
 		/**
-		 * Filters the URL announced for an object, for a site whose canonical
-		 * address differs from the permalink. Return '' to announce nothing.
+		 * Filters the URL announced for an object. Return '' to announce nothing.
 		 *
 		 * @since 1.11.0
 		 *
-		 * @param string $url            Canonical override, else permalink.
+		 * @param string $url            Canonical URL.
 		 * @param string $object_type    Object type.
 		 * @param string $object_subtype Object subtype.
 		 * @param int    $object_id      Object ID.
@@ -292,11 +365,53 @@ class IndexNow {
 			return;
 		}
 
-		$this->pending[ $url ] = $host;
+		$this->pending[ $url ] = array(
+			'host'    => $host,
+			'removal' => $removal,
+		);
 
 		if ( count( $this->pending ) >= self::BUFFER ) {
 			$this->flush();
 		}
+	}
+
+	/**
+	 * The address the page names as canonical: the admin override, else the
+	 * permalink, through `taseo_canonical_url` - so a site that gives a page
+	 * a home on another of its domains is announced there.
+	 *
+	 * @param array<string, mixed> $row            Indexable row.
+	 * @param string               $object_type    Object type.
+	 * @param string               $object_subtype Object subtype.
+	 * @param int                  $object_id      Object ID.
+	 * @return string URL.
+	 */
+	private function canonical_url( array $row, string $object_type, string $object_subtype, int $object_id ): string {
+		$permalink = (string) ( $row['permalink'] ?? '' );
+		$base      = ! empty( $row['canonical_url'] ) ? (string) $row['canonical_url'] : $permalink;
+
+		/** This filter is documented in includes/Meta/MetaOutput.php */
+		$url = apply_filters(
+			'taseo_canonical_url',
+			$base,
+			array(
+				'object_type'    => $object_type,
+				'object_subtype' => $object_subtype,
+				'object_id'      => $object_id,
+				'post_type'      => 'post' === $object_type ? (string) get_post_type( $object_id ) : '',
+				'permalink'      => $permalink,
+				'row'            => $row,
+				'vars'           => array(),
+			)
+		);
+
+		if ( ! is_string( $url ) || '' === $url ) {
+			return $base;
+		}
+
+		// Multi-Brand Global Styles marks a URL it must not rewrite with a host
+		// label that it removes from the rendered page; nothing is rendered here.
+		return str_replace( '//mbgs-pinned.', '//', $url );
 	}
 
 	/**
@@ -335,20 +450,48 @@ class IndexNow {
 			return;
 		}
 
-		$key   = $this->settings->get_indexnow_key();
-		$batch = $this->queue->next_batch( self::BATCH );
+		$key = $this->settings->get_indexnow_key();
+
+		if ( '' === $key ) {
+			return;
+		}
+
+		$sent    = $this->sent_today();
+		$waiting = array_keys( $this->blocked_hosts() );
+
+		foreach ( $sent as $host => $count ) {
+			if ( $count >= $this->daily_limit( (string) $host ) ) {
+				$waiting[] = (string) $host;
+			}
+		}
+
+		$batch = $this->queue->next_batch( self::BATCH, $waiting );
 		$host  = $batch['host'];
 		$urls  = $batch['urls'];
 
-		if ( '' === $key || array() === $urls ) {
+		if ( array() === $urls ) {
+			// Only held-back hosts are left: look again in an hour.
+			if ( array() !== $waiting && $this->queue->count() > 0 ) {
+				$this->schedule( HOUR_IN_SECONDS );
+			}
+
 			return;
 		}
 
 		if ( ! $this->is_host_allowed( $host ) ) {
-			$this->finish( $host, $urls, 'skipped: not a production host' );
+			$this->drop( $host, $urls, 'skipped: not a production host' );
 			return;
 		}
 
+		$room = $this->daily_limit( $host ) - ( $sent[ $host ] ?? 0 );
+
+		if ( $room <= 0 ) {
+			// A limit of zero: nothing of this host is ever sent.
+			$this->drop( $host, $urls, 'skipped: daily limit is 0' );
+			return;
+		}
+
+		$urls   = array_slice( $urls, 0, $room, true );
 		$scheme = (string) wp_parse_url( (string) reset( $urls ), PHP_URL_SCHEME );
 		$path   = trim( (string) wp_parse_url( (string) home_url(), PHP_URL_PATH ), '/' );
 
@@ -370,16 +513,35 @@ class IndexNow {
 
 		$code = is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response );
 
+		if ( 200 === $code || 202 === $code ) {
+			$this->queue->mark_sent( array_keys( $urls ) );
+			$this->count_sent( $host, count( $urls ) );
+			$this->log( $host, count( $urls ), (string) $code );
+			$this->carry_on();
+			return;
+		}
+
 		// 400 and 422 say the request itself is wrong: sending it again cannot help.
-		if ( 200 === $code || 202 === $code || 400 === $code || 422 === $code ) {
-			$this->finish( $host, $urls, (string) $code );
+		if ( 400 === $code || 422 === $code ) {
+			$this->drop( $host, $urls, (string) $code );
 			return;
 		}
 
 		$attempts = (int) ( $backoff['attempts'] ?? 0 ) + 1;
 
+		// The key was not accepted: hold this host for a day and keep its URLs.
+		if ( 403 === $code && $attempts >= self::MAX_KEY_ATTEMPTS ) {
+			$blocked          = $this->blocked_hosts();
+			$blocked[ $host ] = time() + DAY_IN_SECONDS;
+			update_option( self::BLOCKED_OPTION, $blocked, false );
+			delete_option( self::BACKOFF_OPTION );
+			$this->log( $host, count( $urls ), 'stopped: 403, key refused' );
+			$this->carry_on();
+			return;
+		}
+
 		if ( $attempts >= self::MAX_ATTEMPTS ) {
-			$this->finish( $host, $urls, 'given up: ' . $code );
+			$this->drop( $host, $urls, 'given up: ' . $code );
 			return;
 		}
 
@@ -402,21 +564,91 @@ class IndexNow {
 	}
 
 	/**
-	 * Take a batch off the queue and carry on with what is left.
+	 * Hosts held back after their key was refused.
+	 *
+	 * @return array<string, int> Time each waits until, keyed by host.
+	 */
+	public function blocked_hosts(): array {
+		$blocked = get_option( self::BLOCKED_OPTION, array() );
+
+		return array_filter( is_array( $blocked ) ? $blocked : array(), static fn( $until ): bool => (int) $until > time() );
+	}
+
+	/**
+	 * Take a batch that will not be sent off the queue.
 	 *
 	 * @param string             $host   Host.
 	 * @param array<int, string> $urls   URLs keyed by row ID.
 	 * @param string             $result What happened.
 	 * @return void
 	 */
-	private function finish( string $host, array $urls, string $result ): void {
+	private function drop( string $host, array $urls, string $result ): void {
 		$this->queue->delete( array_keys( $urls ) );
-		delete_option( self::BACKOFF_OPTION );
 		$this->log( $host, count( $urls ), $result );
+		$this->carry_on();
+	}
+
+	/**
+	 * Forget the failures and schedule the next batch, if any waits.
+	 *
+	 * @return void
+	 */
+	private function carry_on(): void {
+		delete_option( self::BACKOFF_OPTION );
 
 		if ( $this->queue->count() > 0 ) {
 			$this->schedule( self::BATCH_DELAY );
 		}
+	}
+
+	/**
+	 * Most URLs a host may have submitted in one day.
+	 *
+	 * @param string $host Host.
+	 * @return int Limit.
+	 */
+	private function daily_limit( string $host ): int {
+		/**
+		 * Filters how many URLs one host may have submitted per UTC day.
+		 *
+		 * @since 1.11.0
+		 *
+		 * @param int    $limit Limit.
+		 * @param string $host  Host.
+		 */
+		return max( 0, (int) apply_filters( 'taseo_indexnow_daily_limit', self::DAILY_LIMIT, $host ) );
+	}
+
+	/**
+	 * What was submitted today.
+	 *
+	 * @return array<string, int> Count keyed by host.
+	 */
+	private function sent_today(): array {
+		$daily = get_option( self::DAILY_OPTION, array() );
+
+		return is_array( $daily ) && ( $daily['day'] ?? '' ) === gmdate( 'Y-m-d' ) ? (array) $daily['hosts'] : array();
+	}
+
+	/**
+	 * Add to today's count.
+	 *
+	 * @param string $host  Host.
+	 * @param int    $count URLs submitted.
+	 * @return void
+	 */
+	private function count_sent( string $host, int $count ): void {
+		$hosts          = $this->sent_today();
+		$hosts[ $host ] = ( $hosts[ $host ] ?? 0 ) + $count;
+
+		update_option(
+			self::DAILY_OPTION,
+			array(
+				'day'   => gmdate( 'Y-m-d' ),
+				'hosts' => $hosts,
+			),
+			false
+		);
 	}
 
 	/**

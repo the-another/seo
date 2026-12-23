@@ -764,6 +764,33 @@ class IndexableBackfill {
 	 * @return void
 	 */
 	public function process_batch( string $key ): void {
+		/**
+		 * Fires before a backfill or rebuild step re-syncs its slice, so a
+		 * listener can tell those writes from real changes.
+		 *
+		 * @since 1.11.0
+		 */
+		do_action( 'taseo_backfill_batch_started' );
+
+		try {
+			$this->run_batch( $key );
+		} finally {
+			/**
+			 * Fires when the step is over, however it ended.
+			 *
+			 * @since 1.11.0
+			 */
+			do_action( 'taseo_backfill_batch_finished' );
+		}
+	}
+
+	/**
+	 * One slice of a chain.
+	 *
+	 * @param string $key Chain key.
+	 * @return void
+	 */
+	private function run_batch( string $key ): void {
 		$state = $this->get_state( $key );
 
 		if ( null === $state ) {
