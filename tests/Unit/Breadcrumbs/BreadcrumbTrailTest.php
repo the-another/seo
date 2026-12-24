@@ -9,6 +9,7 @@ use Brain\Monkey\Functions;
 use Mockery;
 use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use TheAnother\Plugin\SEO\Breadcrumbs\BreadcrumbTrail;
 use TheAnother\Plugin\SEO\Indexable\IndexableRepository;
@@ -86,12 +87,24 @@ class BreadcrumbTrailTest extends TestCase {
 		$this->assertSame( $replacement, $this->trail->build() );
 	}
 
-	public function test_a_non_array_trail_answer_keeps_the_trail(): void {
+	/**
+	 * @return array<string, array{0: mixed}> Unusable answers.
+	 */
+	public static function unusable_trails(): array {
+		return array(
+			'not an array'  => array( false ),
+			'empty'         => array( array() ),
+			'crumb no url'  => array( array( array( 'title' => 'Ohio' ) ) ),
+		);
+	}
+
+	#[DataProvider( 'unusable_trails' )]
+	public function test_an_unusable_trail_answer_keeps_the_trail( mixed $answer ): void {
 		$this->mock_singular_post( 512, 'page', 'About Us' );
 		Functions\when( 'get_ancestors' )->justReturn( array() );
 		Functions\when( 'get_post_type_archive_link' )->justReturn( false );
 		Functions\when( 'get_the_terms' )->justReturn( false );
-		Filters\expectApplied( 'taseo_breadcrumb_trail' )->andReturn( false );
+		Filters\expectApplied( 'taseo_breadcrumb_trail' )->andReturn( $answer );
 
 		$this->assertCount( 2, $this->trail->build() );
 	}

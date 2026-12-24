@@ -98,7 +98,8 @@ class BreadcrumbTrail {
 		 * One trail feeds the visible breadcrumbs and the BreadcrumbList, so
 		 * both follow the answer. For content whose real parents are not its
 		 * archive or its category: a listing filed by location, for example.
-		 * A non-array answer keeps the trail.
+		 * Crumbs without a title and a url are dropped; an answer with none
+		 * left keeps the trail.
 		 *
 		 * @since 1.12.0
 		 *
@@ -107,7 +108,12 @@ class BreadcrumbTrail {
 		 */
 		$filtered = apply_filters( 'taseo_breadcrumb_trail', $trail, $post );
 
-		return is_array( $filtered ) ? array_values( $filtered ) : $trail;
+		$filtered = array_filter(
+			is_array( $filtered ) ? $filtered : array(),
+			static fn( $crumb ): bool => is_array( $crumb ) && is_string( $crumb['title'] ?? null ) && is_string( $crumb['url'] ?? null )
+		);
+
+		return array() !== $filtered ? array_values( $filtered ) : $trail;
 	}
 
 	/**

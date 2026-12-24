@@ -150,7 +150,7 @@ class SocialOutput {
 		 * @param int                                        $product_id Product ID.
 		 */
 		$filtered     = apply_filters( 'taseo_social_product', $values, $product_id );
-		$values       = is_array( $filtered ) ? $filtered : $values;
+		$values       = is_array( $filtered ) ? array_filter( $filtered, 'is_scalar' ) : $values;
 		$price        = trim( (string) ( $values['price'] ?? '' ) );
 		$availability = trim( (string) ( $values['availability'] ?? '' ) );
 
