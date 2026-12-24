@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-24
+
 ### Added
 
 - IndexNow support, off by default (Settings, Sitemap tab). Published, changed and removed pages are announced by their canonical URL (`taseo_canonical_url` applies), in batches of up to 1,000 per host, with backoff when the service refuses. A URL is sent at most once a day unless it is removed, at most 50,000 per host and day (`taseo_indexnow_daily_limit`), removals first, and backfill, rebuild and orphan cleaning announce nothing. Pages that are noindex (`taseo_robots` included) or behind a password are not announced, nor are their removals. A host whose key or requests keep being refused is held for a day and shown in the settings. The key file is served at `/{key}.txt` on every announced host. Only production hosts are announced: not when the environment type is anything but `production`, search engines are discouraged, or the host looks like a local or test copy (`beta.`, `staging.`, `dev.` and similar). Filters: `taseo_indexnow_url`, `taseo_indexnow_host_allowed`; new actions `taseo_indexable_writing`, `taseo_maintenance_started` and `taseo_maintenance_finished`. ([#4](https://github.com/the-another/seo/issues/4))
@@ -229,7 +231,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Breadcrumbs block.
 - Chunked static XML sitemaps.
 
-[Unreleased]: https://github.com/the-another/seo/compare/v1.10.1...HEAD
+[Unreleased]: https://github.com/the-another/seo/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/the-another/seo/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/the-another/seo/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/the-another/seo/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/the-another/seo/compare/v1.8.0...v1.9.0
