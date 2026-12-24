@@ -11,6 +11,7 @@ namespace TheAnother\Plugin\SEO\Admin;
 use TheAnother\Plugin\SEO\Analytics\TagRegistry;
 use TheAnother\Plugin\SEO\Domains\DomainRegistry;
 use TheAnother\Plugin\SEO\HookManager;
+use TheAnother\Plugin\SEO\IndexNow\IndexNow;
 use TheAnother\Plugin\SEO\Indexable\IndexableBackfill;
 use TheAnother\Plugin\SEO\Indexable\PostSubtypes;
 use TheAnother\Plugin\SEO\Meta\CustomPages;
@@ -1083,6 +1084,7 @@ class SettingsPage {
 			(int) Settings::SITEMAP_CACHE_TTL_MAX,
 			esc_html__( '(seconds sent as Cache-Control max-age; 86400 is a day, 0 makes caches revalidate every time; the sitemap index is never cached for more than an hour)', 'the-another-seo' )
 		);
+		$this->render_indexnow_rows();
 		echo '</table>';
 
 		$ttl_overrides = $this->settings->get_sitemap_cache_ttl_overrides();
@@ -1152,6 +1154,65 @@ class SettingsPage {
 			esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=taseo_sitemap_regenerate' ), 'taseo_save_settings', 'taseo_settings_nonce' ) ),
 			esc_html__( 'Regenerate all sitemap files now', 'the-another-seo' )
 		);
+	}
+
+	/**
+	 * IndexNow switch, key file link and last submissions.
+	 *
+	 * @return void
+	 */
+	private function render_indexnow_rows(): void {
+		$enabled = $this->settings->is_indexnow_enabled();
+
+		printf(
+			'<tr><th scope="row">%s</th><td><label><input type="checkbox" name="taseo_settings[indexnow_enabled]" value="1" %s /> %s</label><p class="description">%s</p>',
+			esc_html__( 'IndexNow', 'the-another-seo' ),
+			checked( $enabled, true, false ),
+			esc_html__( 'Tell IndexNow search engines when URLs are published, changed or removed', 'the-another-seo' ),
+			esc_html__( 'Only production hosts are announced. Google does not take part in IndexNow.', 'the-another-seo' )
+		);
+
+		$key = $this->settings->get_indexnow_key();
+
+		if ( $enabled && '' !== $key ) {
+			$url = home_url( '/' . $key . '.txt' );
+			printf(
+				'<p>%s <a href="%s">%s</a></p>',
+				esc_html__( 'Key file:', 'the-another-seo' ),
+				esc_url( $url ),
+				esc_html( $url )
+			);
+
+			$blocked = get_option( IndexNow::BLOCKED_OPTION, array() );
+
+			foreach ( is_array( $blocked ) ? $blocked : array() as $host => $entry ) {
+				if ( (int) ( $entry['until'] ?? 0 ) <= time() ) {
+					continue;
+				}
+
+				$message = 403 === (int) ( $entry['code'] ?? 0 )
+					/* translators: %s: host name. */
+					? __( 'IndexNow refused the key for %s. Check that the key file opens on that domain; it is tried again within a day.', 'the-another-seo' )
+					/* translators: %s: host name. */
+					: __( 'IndexNow keeps rejecting requests for %s. Its URLs are kept and tried again within a day.', 'the-another-seo' );
+
+				printf( '<p><strong>%s</strong></p>', esc_html( sprintf( $message, (string) $host ) ) );
+			}
+
+			$log = get_option( IndexNow::LOG_OPTION, array() );
+
+			foreach ( is_array( $log ) ? array_slice( $log, 0, 5 ) : array() as $entry ) {
+				printf(
+					'<code>%s %s %d %s</code><br />',
+					esc_html( (string) ( $entry['time'] ?? '' ) ),
+					esc_html( (string) ( $entry['host'] ?? '' ) ),
+					(int) ( $entry['count'] ?? 0 ),
+					esc_html( (string) ( $entry['result'] ?? '' ) )
+				);
+			}
+		}
+
+		echo '</td></tr>';
 	}
 
 	/**
@@ -2035,6 +2096,13 @@ class SettingsPage {
 			}
 
 			$clean['sitemap_cache_ttl_overrides'] = $overrides;
+
+			$clean['indexnow_enabled'] = ! empty( $raw['indexnow_enabled'] );
+
+			// Generated once, on first enabling; never taken from the request.
+			if ( $clean['indexnow_enabled'] && '' === $this->settings->get_indexnow_key() ) {
+				$clean['indexnow_key'] = bin2hex( random_bytes( 16 ) );
+			}
 		}
 
 		return $clean;

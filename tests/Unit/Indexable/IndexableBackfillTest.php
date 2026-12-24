@@ -857,4 +857,11 @@ class IndexableBackfillTest extends TestCase {
 		$this->assertArrayHasKey( IndexableBackfill::PROGRESS_OPTION, $this->options );
 		$this->assertSame( array(), $this->enqueued );
 	}
+
+	public function test_a_batch_is_bracketed_by_actions_even_when_there_is_nothing_to_do(): void {
+		Actions\expectDone( 'taseo_maintenance_started' )->once();
+		Actions\expectDone( 'taseo_maintenance_finished' )->once();
+
+		$this->backfill->process_batch( 'posts:post' );
+	}
 }

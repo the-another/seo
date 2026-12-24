@@ -709,6 +709,8 @@ class SettingsPageTest extends TestCase {
 		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
 		$this->settings->shouldReceive( 'get_sitemap_max_links' )->andReturn( 1000 );
 		$this->settings->shouldReceive( 'get_disabled_sitemap_families' )->andReturn( array( 'vendor_store' ) );
+		$this->settings->shouldReceive( 'is_indexnow_enabled' )->andReturn( false );
+		$this->settings->shouldReceive( 'get_indexnow_key' )->andReturn( '' );
 
 		$this->sitemap_files->shouldReceive( 'get_status_summary' )
 			->once()
