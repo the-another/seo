@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-24
+
 ### Added
 
 - `taseo_sitemap_excluded_post_ids( array $excluded, array $post_ids, string $family )` filter: leave single posts out of the sitemap files while their pages stay up and indexable, e.g. listings that ended long ago. It is asked once per batch in a rescan, so answer for all of `$post_ids` with one query. `$family` is the posts' object subtype. ([#49](https://github.com/the-another/seo/issues/49))
@@ -253,7 +255,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Breadcrumbs block.
 - Chunked static XML sitemaps.
 
-[Unreleased]: https://github.com/the-another/seo/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/the-another/seo/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/the-another/seo/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/the-another/seo/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/the-another/seo/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/the-another/seo/compare/v1.10.0...v1.10.1
