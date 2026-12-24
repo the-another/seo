@@ -43,6 +43,13 @@ class OrphanCleaner {
 	public const BATCH_SIZE = 500;
 
 	/**
+	 * Rows examined between two progress reports.
+	 *
+	 * @var int
+	 */
+	public const PROGRESS_EVERY = 100000;
+
+	/**
 	 * Category keys accepted by clean()'s $only argument.
 	 *
 	 * @var string
@@ -87,17 +94,18 @@ class OrphanCleaner {
 	/**
 	 * Remove orphans, or report what would be removed.
 	 *
-	 * @param bool        $dry_run Count without deleting.
-	 * @param string|null $only    One category key, or null for all.
+	 * @param bool          $dry_run  Count without deleting.
+	 * @param string|null   $only     One category key, or null for all.
+	 * @param callable|null $progress Called as ( int $examined, int $orphans ) during the row scan.
 	 * @return array{rows: int, duplicates: int, files: int, skipped: array<int, string>} Counts.
-	 * @throws RuntimeException When a provider owning existing rows looks inactive.
+	 * @throws RuntimeException When a provider owning existing rows looks inactive, or a scan query fails.
 	 */
-	public function clean( bool $dry_run = false, ?string $only = null ): array {
+	public function clean( bool $dry_run = false, ?string $only = null, ?callable $progress = null ): array {
 		/** This action is documented in includes/Indexable/IndexableBackfill.php */
 		do_action( 'taseo_maintenance_started' );
 
 		try {
-			return $this->run( $dry_run, $only );
+			return $this->run( $dry_run, $only, $progress );
 		} finally {
 			/** This action is documented in includes/Indexable/IndexableBackfill.php */
 			do_action( 'taseo_maintenance_finished' );
@@ -107,12 +115,13 @@ class OrphanCleaner {
 	/**
 	 * The cleaning itself.
 	 *
-	 * @param bool        $dry_run Count without deleting.
-	 * @param string|null $only    One category key, or null for all.
+	 * @param bool          $dry_run  Count without deleting.
+	 * @param string|null   $only     One category key, or null for all.
+	 * @param callable|null $progress Row scan progress callback.
 	 * @return array{rows: int, duplicates: int, files: int, skipped: array<int, string>} Counts.
-	 * @throws RuntimeException When a provider owning existing rows looks inactive.
+	 * @throws RuntimeException When a provider owning existing rows looks inactive, or a scan query fails.
 	 */
-	private function run( bool $dry_run, ?string $only ): array {
+	private function run( bool $dry_run, ?string $only, ?callable $progress ): array {
 		$result = array(
 			'rows'       => 0,
 			'duplicates' => 0,
@@ -124,7 +133,7 @@ class OrphanCleaner {
 			$this->assert_families_available();
 			$this->assert_subtypes_available();
 
-			$result['rows'] = $this->clean_rows( $dry_run );
+			$result['rows'] = $this->clean_rows( $dry_run, $progress );
 		}
 
 		if ( null === $only || self::ONLY_DUPLICATES === $only ) {
@@ -251,10 +260,16 @@ class OrphanCleaner {
 	/**
 	 * Delete rows whose object no longer exists or no longer belongs.
 	 *
-	 * @param bool $dry_run Count without deleting.
+	 * Existence is checked once per batch, not once per row: get_post() per
+	 * row is one query and one object per row, which does not finish on a
+	 * table with millions of them.
+	 *
+	 * @param bool          $dry_run  Count without deleting.
+	 * @param callable|null $progress Progress callback.
 	 * @return int Rows removed.
+	 * @throws RuntimeException When a scan query fails.
 	 */
-	private function clean_rows( bool $dry_run ): int {
+	private function clean_rows( bool $dry_run, ?callable $progress ): int {
 		global $wpdb;
 
 		$table      = IndexablesTable::get_table_name();
@@ -262,6 +277,8 @@ class OrphanCleaner {
 		$taxonomies = $this->settings->get_enabled_taxonomies();
 		$last_id    = 0;
 		$removed    = 0;
+		$examined   = 0;
+		$reported   = 0;
 		$batch_size = 0;
 
 		// Subtype => owning post type. post_type_for() walks all(), which
@@ -270,13 +287,8 @@ class OrphanCleaner {
 		// once per distinct subtype rather than once per row.
 		$owning_post_type = array();
 
-		// A CLI scan walks every row on the table, and get_post() below
-		// wp_cache_add()s each post it loads. Every object cache backend, the
-		// default one included, keeps those in a runtime array — so without
-		// this an unbounded scan accumulates one full WP_Post, post_content
-		// and all, per row for the life of the process. --dry-run reads the
-		// same rows, so previewing does not avoid it. Deletes still
-		// invalidate: wp_cache_delete() is unaffected by suspension.
+		// The delete listeners and anything hooked to them may load posts;
+		// backends that cannot flush their runtime cache must not keep them.
 		wp_suspend_cache_addition( true );
 
 		try {
@@ -295,13 +307,19 @@ class OrphanCleaner {
 				);
 				// phpcs:enable
 
+				$this->assert_query_succeeded();
+
 				$rows       = is_array( $rows ) ? $rows : array();
 				$batch_size = count( $rows );
+
+				// Read after the rows: a row's object exists before its row does.
+				$posts = $this->existing_posts( $rows );
+				$terms = $this->existing_terms( $rows );
 
 				foreach ( $rows as $row ) {
 					$last_id = (int) $row['id'];
 
-					if ( ! $this->is_orphan_row( $row, $post_types, $taxonomies, $owning_post_type ) ) {
+					if ( ! $this->is_orphan_row( $row, $post_types, $taxonomies, $owning_post_type, $posts, $terms ) ) {
 						continue;
 					}
 
@@ -318,6 +336,14 @@ class OrphanCleaner {
 						);
 					}
 				}
+
+				$examined += $batch_size;
+				$this->release_memory();
+
+				if ( null !== $progress && $examined - $reported >= self::PROGRESS_EVERY ) {
+					$reported = $examined;
+					$progress( $examined, $removed );
+				}
 			} while ( self::BATCH_SIZE === $batch_size );
 		} finally {
 			// finally, not a trailing call: an exception mid-scan would
@@ -330,15 +356,139 @@ class OrphanCleaner {
 	}
 
 	/**
+	 * Which of a batch's posts exist.
+	 *
+	 * @param array<int, array<string, mixed>> $rows Batch of indexable rows.
+	 * @return array<int, true> Keyed by post ID.
+	 * @throws RuntimeException When the query fails.
+	 */
+	private function existing_posts( array $rows ): array {
+		global $wpdb;
+
+		$ids = $this->object_ids( $rows, 'post' );
+
+		if ( array() === $ids ) {
+			return array();
+		}
+
+		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+		$found = $wpdb->get_col(
+			$wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE ID IN ({$placeholders})", $ids )
+		);
+		// phpcs:enable
+
+		$this->assert_query_succeeded();
+
+		return array_fill_keys( array_map( 'intval', (array) $found ), true );
+	}
+
+	/**
+	 * Which of a batch's terms exist, per taxonomy.
+	 *
+	 * @param array<int, array<string, mixed>> $rows Batch of indexable rows.
+	 * @return array<string, true> Keyed by "taxonomy:term_id".
+	 * @throws RuntimeException When the query fails.
+	 */
+	private function existing_terms( array $rows ): array {
+		global $wpdb;
+
+		$ids = $this->object_ids( $rows, 'term' );
+
+		if ( array() === $ids ) {
+			return array();
+		}
+
+		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+		$found = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT tt.term_id, tt.taxonomy FROM {$wpdb->term_taxonomy} tt
+				INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id
+				WHERE tt.term_id IN ({$placeholders})",
+				$ids
+			),
+			ARRAY_A
+		);
+		// phpcs:enable
+
+		$this->assert_query_succeeded();
+
+		$terms = array();
+
+		foreach ( (array) $found as $term ) {
+			$terms[ $term['taxonomy'] . ':' . (int) $term['term_id'] ] = true;
+		}
+
+		return $terms;
+	}
+
+	/**
+	 * Distinct object IDs of one type within a batch.
+	 *
+	 * @param array<int, array<string, mixed>> $rows Batch of indexable rows.
+	 * @param string                           $type Object type.
+	 * @return array<int, int> IDs.
+	 */
+	private function object_ids( array $rows, string $type ): array {
+		$ids = array();
+
+		foreach ( $rows as $row ) {
+			if ( $type === $row['object_type'] ) {
+				$ids[ (int) $row['object_id'] ] = (int) $row['object_id'];
+			}
+		}
+
+		return array_values( $ids );
+	}
+
+	/**
+	 * Stop when the last query failed.
+	 *
+	 * A failed existence lookup returns nothing, which reads exactly like
+	 * "none of these objects exist" and would delete the whole batch.
+	 *
+	 * @return void
+	 * @throws RuntimeException When wpdb recorded an error.
+	 */
+	private function assert_query_succeeded(): void {
+		global $wpdb;
+
+		if ( '' !== (string) $wpdb->last_error ) {
+			throw new RuntimeException( esc_html( 'Cleanup stopped, a database query failed: ' . $wpdb->last_error ) );
+		}
+	}
+
+	/**
+	 * Drop what a long CLI scan accumulates between batches.
+	 *
+	 * @return void
+	 */
+	private function release_memory(): void {
+		global $wpdb;
+
+		// Filled on every query when SAVEQUERIES is on.
+		$wpdb->queries = array();
+
+		if ( function_exists( 'wp_cache_supports' ) && wp_cache_supports( 'flush_runtime' ) ) {
+			wp_cache_flush_runtime();
+		}
+	}
+
+	/**
 	 * Whether one row's object is gone or out of scope.
 	 *
 	 * @param array<string, mixed>  $row              Row (object_type, object_subtype, object_id).
 	 * @param array<int, string>    $post_types       Enabled post types.
 	 * @param array<int, string>    $taxonomies       Enabled taxonomies.
 	 * @param array<string, string> $owning_post_type Subtype => post type, memoised across the scan.
+	 * @param array<int, true>      $posts            Existing post IDs in this batch.
+	 * @param array<string, true>   $terms            Existing "taxonomy:term_id" keys in this batch.
 	 * @return bool True when the row should go.
 	 */
-	private function is_orphan_row( array $row, array $post_types, array $taxonomies, array &$owning_post_type ): bool {
+	private function is_orphan_row( array $row, array $post_types, array $taxonomies, array &$owning_post_type, array $posts, array $terms ): bool {
 		$type    = (string) $row['object_type'];
 		$subtype = (string) $row['object_subtype'];
 		$id      = (int) $row['object_id'];
@@ -358,7 +508,7 @@ class OrphanCleaner {
 				return true;
 			}
 
-			return null === get_post( $id );
+			return ! isset( $posts[ $id ] );
 		}
 
 		if ( 'term' === $type ) {
@@ -366,9 +516,7 @@ class OrphanCleaner {
 				return true;
 			}
 
-			$term = get_term( $id, $subtype );
-
-			return ! $term || is_wp_error( $term );
+			return ! isset( $terms[ $subtype . ':' . $id ] );
 		}
 
 		if ( 'custom_page' === $type && $id > 0 ) {
@@ -407,9 +555,8 @@ class OrphanCleaner {
 		$collapsed  = 0;
 		$batch_size = 0;
 
-		// Same reason as clean_rows(): one get_post() per row over an
-		// unbounded scan otherwise grows the object cache's runtime array
-		// without limit.
+		// One get_post() per duplicate over an unbounded scan otherwise grows
+		// the object cache's runtime array without limit.
 		wp_suspend_cache_addition( true );
 
 		try {
@@ -429,6 +576,8 @@ class OrphanCleaner {
 				);
 				// phpcs:enable
 
+				$this->assert_query_succeeded();
+
 				$ids        = is_array( $ids ) ? $ids : array();
 				$batch_size = count( $ids );
 
@@ -447,6 +596,8 @@ class OrphanCleaner {
 						$this->repository->purge_stale_subtypes( 'post', $this->subtypes->resolve( $post ), $object_id );
 					}
 				}
+
+				$this->release_memory();
 			} while ( self::BATCH_SIZE === $batch_size );
 		} finally {
 			wp_suspend_cache_addition( false );

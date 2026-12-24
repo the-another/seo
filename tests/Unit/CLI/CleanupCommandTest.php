@@ -42,7 +42,7 @@ class CleanupCommandTest extends TestCase {
 	}
 
 	public function test_deletes_by_default(): void {
-		$this->cleaner->shouldReceive( 'clean' )->once()->with( false, null )->andReturn( $this->report( 3, 2, 1 ) );
+		$this->cleaner->shouldReceive( 'clean' )->once()->with( false, null, Mockery::type( 'callable' ) )->andReturn( $this->report( 3, 2, 1 ) );
 
 		$this->command->__invoke( array(), array() );
 
@@ -50,7 +50,7 @@ class CleanupCommandTest extends TestCase {
 	}
 
 	public function test_dry_run_passes_the_flag_through_and_labels_the_output(): void {
-		$this->cleaner->shouldReceive( 'clean' )->once()->with( true, null )->andReturn( $this->report( 3 ) );
+		$this->cleaner->shouldReceive( 'clean' )->once()->with( true, null, Mockery::type( 'callable' ) )->andReturn( $this->report( 3 ) );
 
 		$this->command->__invoke( array(), array( 'dry-run' => true ) );
 
@@ -61,7 +61,7 @@ class CleanupCommandTest extends TestCase {
 		// --no-dry-run sets the key to false. isset() reads that as a
 		// preview, which would silently turn a requested delete into a
 		// no-op; get_flag_value() is what tells the two apart.
-		$this->cleaner->shouldReceive( 'clean' )->once()->with( false, null )->andReturn( $this->report( 3, 2, 1 ) );
+		$this->cleaner->shouldReceive( 'clean' )->once()->with( false, null, Mockery::type( 'callable' ) )->andReturn( $this->report( 3, 2, 1 ) );
 
 		$this->command->__invoke( array(), array( 'dry-run' => false ) );
 
@@ -69,7 +69,7 @@ class CleanupCommandTest extends TestCase {
 	}
 
 	public function test_only_scopes_the_run(): void {
-		$this->cleaner->shouldReceive( 'clean' )->once()->with( false, OrphanCleaner::ONLY_FILES )->andReturn( $this->report( 0, 0, 4 ) );
+		$this->cleaner->shouldReceive( 'clean' )->once()->with( false, OrphanCleaner::ONLY_FILES, Mockery::type( 'callable' ) )->andReturn( $this->report( 0, 0, 4 ) );
 
 		$this->command->__invoke( array(), array( 'only' => 'files' ) );
 	}

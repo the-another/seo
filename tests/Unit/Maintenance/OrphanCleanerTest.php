@@ -37,7 +37,11 @@ class OrphanCleanerTest extends TestCase {
 		global $wpdb;
 		$wpdb         = Mockery::mock( 'wpdb' );
 		$wpdb->prefix = 'wp_';
-		$this->wpdb   = $wpdb;
+		$wpdb->posts         = 'wp_posts';
+		$wpdb->terms         = 'wp_terms';
+		$wpdb->term_taxonomy = 'wp_term_taxonomy';
+		$wpdb->last_error    = '';
+		$this->wpdb          = $wpdb;
 
 		$this->wpdb->shouldReceive( 'prepare' )->andReturnUsing(
 			static fn( string $sql ): string => $sql
@@ -54,6 +58,7 @@ class OrphanCleanerTest extends TestCase {
 		// per-row get_post() cannot grow the object cache's runtime array
 		// without limit over a 121k-row table.
 		Monkey\Functions\when( 'wp_suspend_cache_addition' )->justReturn( false );
+		Monkey\Functions\when( 'wp_cache_supports' )->justReturn( false );
 
 		$this->settings->shouldReceive( 'get_enabled_post_types' )->andReturn( array( 'post', 'product' ) )->byDefault();
 		$this->settings->shouldReceive( 'get_enabled_taxonomies' )->andReturn( array( 'category' ) )->byDefault();
@@ -88,6 +93,17 @@ class OrphanCleanerTest extends TestCase {
 		Monkey\Actions\expectDone( 'taseo_maintenance_finished' )->once();
 
 		$this->assertSame( 0, $this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS )['rows'] );
+	}
+
+	/**
+	 * Which post IDs the per-batch existence query finds.
+	 *
+	 * @param array<int, int> $ids Existing post IDs.
+	 */
+	private function stub_existing_posts( array $ids ): void {
+		$this->wpdb->shouldReceive( 'get_col' )
+			->with( Mockery::on( static fn( string $sql ): bool => str_contains( $sql, 'FROM wp_posts' ) ) )
+			->andReturn( $ids );
 	}
 
 	/**
@@ -163,7 +179,7 @@ class OrphanCleanerTest extends TestCase {
 			)
 		);
 
-		Monkey\Functions\when( 'get_post' )->alias( static fn( int $id ) => 10 === $id ? null : (object) array( 'ID' => $id ) );
+		$this->stub_existing_posts( array( '11' ) );
 
 		$this->repository->shouldReceive( 'delete' )->once()->with( 'post', 'post', 10 );
 
@@ -179,7 +195,7 @@ class OrphanCleanerTest extends TestCase {
 			)
 		);
 
-		Monkey\Functions\when( 'get_post' )->justReturn( (object) array( 'ID' => 10 ) );
+		$this->stub_existing_posts( array( 10 ) );
 
 		$this->repository->shouldNotReceive( 'delete' );
 
@@ -222,7 +238,7 @@ class OrphanCleanerTest extends TestCase {
 			)
 		);
 
-		Monkey\Functions\when( 'get_post' )->justReturn( null );
+		$this->stub_existing_posts( array() );
 
 		$this->repository->shouldNotReceive( 'delete' );
 
@@ -245,14 +261,13 @@ class OrphanCleanerTest extends TestCase {
 			)
 		);
 
-		Monkey\Functions\when( 'get_post' )->justReturn( null );
+		$this->stub_existing_posts( array() );
 		$this->repository->shouldReceive( 'delete' );
 
 		$this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS );
 
-		// Without this every get_post() miss wp_cache_add()s a full WP_Post
-		// into a runtime array that is never trimmed, so a 121k-row scan
-		// holds 121k post bodies in memory at once.
+		// Whatever a delete listener loads must not pile up in the runtime
+		// cache for the length of the scan.
 		$this->assertSame( array( true, false ), $calls );
 	}
 
@@ -290,7 +305,7 @@ class OrphanCleanerTest extends TestCase {
 			)
 		);
 
-		Monkey\Functions\when( 'get_post' )->justReturn( (object) array( 'ID' => 1 ) );
+		$this->stub_existing_posts( array( 10, 11, 12, 13 ) );
 
 		// post_type_for() calls all(), which re-runs the taseo_post_subtypes
 		// filter plus get_post_types() and get_taxonomies(). Once per row
@@ -591,9 +606,8 @@ class OrphanCleanerTest extends TestCase {
 
 		// Post 10 is gone so the row pass removes it; post 77 survives so the
 		// duplicate pass has something to collapse.
-		Monkey\Functions\when( 'get_post' )->alias(
-			static fn( int $id ) => 10 === $id ? null : $post
-		);
+		$this->stub_existing_posts( array() );
+		Monkey\Functions\when( 'get_post' )->justReturn( $post );
 
 		$this->repository->shouldReceive( 'delete' )->once()->with( 'post', 'post', 10 );
 		$this->subtypes->shouldReceive( 'resolve' )->once()->with( $post )->andReturn( 'aucteeno_item' );
@@ -645,6 +659,95 @@ class OrphanCleanerTest extends TestCase {
 		$this->assertCount( 2, $bindings );
 		$this->assertSame( array( 0, OrphanCleaner::BATCH_SIZE ), $bindings[0] );
 		$this->assertSame( array( OrphanCleaner::BATCH_SIZE * 2, OrphanCleaner::BATCH_SIZE ), $bindings[1] );
+	}
+
+	public function test_posts_are_looked_up_once_per_batch_not_once_per_row(): void {
+		$this->stub_row_scan(
+			array(
+				array( 'id' => 1, 'object_type' => 'post', 'object_subtype' => 'post', 'object_id' => 10 ),
+				array( 'id' => 2, 'object_type' => 'post', 'object_subtype' => 'post', 'object_id' => 11 ),
+				array( 'id' => 3, 'object_type' => 'post', 'object_subtype' => 'aucteeno_item', 'object_id' => 11 ),
+			)
+		);
+
+		$bindings = array();
+		$this->capture_prepared_bindings( $bindings );
+		$this->wpdb->shouldReceive( 'get_col' )->once()->andReturn( array( 10, 11 ) );
+		Monkey\Functions\expect( 'get_post' )->never();
+
+		$this->assertSame( 0, $this->cleaner->clean( true, OrphanCleaner::ONLY_ROWS )['rows'] );
+		$this->assertSame( array( array( 10, 11 ) ), $bindings[1] );
+	}
+
+	public function test_deletes_term_rows_missing_from_their_own_taxonomy(): void {
+		$this->stub_row_scan(
+			array(
+				array( 'id' => 1, 'object_type' => 'term', 'object_subtype' => 'category', 'object_id' => 5 ),
+				array( 'id' => 2, 'object_type' => 'term', 'object_subtype' => 'category', 'object_id' => 6 ),
+			)
+		);
+
+		// Term 6 exists, but under another taxonomy.
+		$this->wpdb->shouldReceive( 'get_results' )
+			->with( Mockery::on( static fn( string $sql ): bool => str_contains( $sql, 'wp_term_taxonomy' ) ), ARRAY_A )
+			->once()
+			->andReturn(
+				array(
+					array( 'term_id' => '5', 'taxonomy' => 'category' ),
+					array( 'term_id' => '6', 'taxonomy' => 'post_tag' ),
+				)
+			);
+
+		$this->repository->shouldReceive( 'delete' )->once()->with( 'term', 'category', 6 );
+
+		$this->assertSame( 1, $this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS )['rows'] );
+	}
+
+	public function test_a_failed_existence_query_deletes_nothing(): void {
+		// An empty answer from a failed query looks like "no post exists".
+		$this->stub_row_scan(
+			array( array( 'id' => 1, 'object_type' => 'post', 'object_subtype' => 'post', 'object_id' => 10 ) )
+		);
+		$this->wpdb->shouldReceive( 'get_col' )->andReturnUsing(
+			function (): array {
+				$this->wpdb->last_error = 'server has gone away';
+
+				return array();
+			}
+		);
+		$this->repository->shouldNotReceive( 'delete' );
+
+		$this->expectException( RuntimeException::class );
+		$this->expectExceptionMessageMatches( '/server has gone away/' );
+
+		$this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS );
+	}
+
+	public function test_clears_the_query_log_and_runtime_cache_after_each_batch(): void {
+		$this->stub_row_scan( array() );
+		$this->wpdb->queries = array( 'logged' );
+		Monkey\Functions\when( 'wp_cache_supports' )->justReturn( true );
+		Monkey\Functions\expect( 'wp_cache_flush_runtime' )->once();
+
+		$this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS );
+
+		$this->assertSame( array(), $this->wpdb->queries );
+	}
+
+	public function test_reports_progress_during_the_row_scan(): void {
+		$full = array_fill( 0, OrphanCleaner::BATCH_SIZE, array( 'id' => 1, 'object_type' => 'system_page', 'object_subtype' => 'search', 'object_id' => 0 ) );
+		$this->stub_row_scan_batches( array_fill( 0, intdiv( OrphanCleaner::PROGRESS_EVERY, OrphanCleaner::BATCH_SIZE ), $full ) );
+
+		$reports = array();
+		$this->cleaner->clean(
+			true,
+			OrphanCleaner::ONLY_ROWS,
+			static function ( int $examined, int $orphans ) use ( &$reports ): void {
+				$reports[] = array( $examined, $orphans );
+			}
+		);
+
+		$this->assertSame( array( array( OrphanCleaner::PROGRESS_EVERY, 0 ) ), $reports );
 	}
 
 	public function test_the_duplicate_scan_resumes_from_the_last_id_of_the_previous_batch(): void {
