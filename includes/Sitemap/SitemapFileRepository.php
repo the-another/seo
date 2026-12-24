@@ -208,6 +208,36 @@ class SitemapFileRepository {
 	}
 
 	/**
+	 * Give several slots of one chunk back at once.
+	 *
+	 * @since 1.13.0
+	 * @param int $chunk_id Chunk row ID.
+	 * @param int $slots    Slots to give back.
+	 * @return int Remaining link_count.
+	 */
+	public function release_slots( int $chunk_id, int $slots ): int {
+		global $wpdb;
+
+		$table = SitemapFilesTable::get_table_name();
+
+		// The column is unsigned: subtracting past zero would be an error.
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->query(
+			$wpdb->prepare(
+				"UPDATE {$table} SET link_count = IF( link_count > %d, link_count - %d, 0 ), is_dirty = 1 WHERE id = %d",
+				$slots,
+				$slots,
+				$chunk_id
+			)
+		);
+
+		return (int) $wpdb->get_var(
+			$wpdb->prepare( "SELECT link_count FROM {$table} WHERE id = %d", $chunk_id )
+		);
+		// phpcs:enable
+	}
+
+	/**
 	 * Tombstone a registry row (the physical file is the caller's problem).
 	 *
 	 * Setting generated_at = NULL delists the chunk from the root index (the

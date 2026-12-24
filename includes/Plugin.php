@@ -209,7 +209,8 @@ class Plugin {
 			fn( Container $c ) => new SitemapAssignment(
 				$c->get( 'sitemap_file_repository' ),
 				$c->get( 'sitemap_storage' ),
-				$c->get( 'settings' )
+				$c->get( 'settings' ),
+				$c->get( 'post_subtypes' )
 			)
 		);
 		$c->register(

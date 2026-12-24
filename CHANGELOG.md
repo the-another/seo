@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `taseo_sitemap_excluded_post_ids( array $excluded, array $post_ids, string $family )` filter: leave single posts out of the sitemap files while their pages stay up and indexable, e.g. listings that ended long ago. It is asked once per batch in a rescan, so answer for all of `$post_ids` with one query. `$family` is the posts' object subtype. ([#49](https://github.com/the-another/seo/issues/49))
+- `taseo_sitemap_recheck_posts( array $post_ids )`: call it when the answer changes for posts that were not saved. Posts now excluded leave their file, posts no longer excluded join one, and the next sweep rewrites the files. Nothing is announced to IndexNow. ([#49](https://github.com/the-another/seo/issues/49))
+- `taseo_backfill_posts_batch( array $post_ids )` action: fires before a rescan syncs a batch of posts. ([#49](https://github.com/the-another/seo/issues/49))
+
+### Changed
+
+- The job that fills a re-enabled sitemap family walks its rows once, by ID, instead of starting over with each batch. ([#49](https://github.com/the-another/seo/issues/49))
+
 ## [1.12.0] - 2026-12-24
 
 ### Added

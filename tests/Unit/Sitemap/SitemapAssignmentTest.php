@@ -4,12 +4,14 @@ declare(strict_types=1);
 namespace TheAnother\Plugin\SEO\Tests\Sitemap;
 
 use Brain\Monkey;
+use Brain\Monkey\Actions;
 use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
 use Mockery;
 use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
+use TheAnother\Plugin\SEO\Indexable\PostSubtypes;
 use TheAnother\Plugin\SEO\Settings\Settings;
 use TheAnother\Plugin\SEO\Sitemap\SitemapAssignment;
 use TheAnother\Plugin\SEO\Sitemap\SitemapFileRepository;
@@ -23,6 +25,7 @@ class SitemapAssignmentTest extends TestCase {
 	private $files;
 	private $storage;
 	private $settings;
+	private $subtypes;
 	private SitemapAssignment $assignment;
 
 	protected function setUp(): void {
@@ -42,7 +45,9 @@ class SitemapAssignmentTest extends TestCase {
 		// families. Tests exercising the toggle itself override this.
 		$this->settings->shouldReceive( 'is_sitemap_family_enabled' )->andReturn( true )->byDefault();
 
-		$this->assignment = new SitemapAssignment( $this->files, $this->storage, $this->settings );
+		$this->subtypes = Mockery::mock( PostSubtypes::class );
+
+		$this->assignment = new SitemapAssignment( $this->files, $this->storage, $this->settings, $this->subtypes );
 	}
 
 	protected function tearDown(): void {
@@ -408,8 +413,9 @@ class SitemapAssignmentTest extends TestCase {
 					fn( string $sql ): bool => str_contains( $sql, 'object_type IN (%s,%s,%s)' )
 						&& str_contains( $sql, 'sitemap_file_id IS NULL' )
 						&& str_contains( $sql, 'is_indexable = 1' )
+						&& str_contains( $sql, 'id > %d' )
 				),
-				array( 'post', 'term', 'custom_page', 'vendor_store', 200 )
+				array( 'post', 'term', 'custom_page', 'vendor_store', 0, 200 )
 			)
 			->andReturn( 'BATCH_SQL' );
 		$this->wpdb->shouldReceive( 'get_results' )->once()->with( 'BATCH_SQL', ARRAY_A )->andReturn( $ids );
@@ -421,15 +427,16 @@ class SitemapAssignmentTest extends TestCase {
 
 		$chained = false;
 		Monkey\Functions\when( 'as_enqueue_async_action' )->alias(
-			function () use ( &$chained ): int {
-				$chained = true;
+			function ( string $hook, array $args ) use ( &$chained ): int {
+				$chained = $args;
 				return 1;
 			}
 		);
 
 		$this->assignment->assign_family_batch( 'vendor_store' );
 
-		$this->assertTrue( $chained );
+		// The next job continues after the last row, never from the start.
+		$this->assertSame( array( 'family' => 'vendor_store', 'after' => 200 ), $chained );
 	}
 
 	public function test_assign_family_batch_noops_when_family_disabled(): void {
@@ -448,5 +455,199 @@ class SitemapAssignmentTest extends TestCase {
 		$this->assignment->handle_assign_family_action( array( 'family' => 'vendor_store' ) );
 		$this->assignment->handle_assign_family_action( 'vendor_store' );
 		$this->addToAssertionCount( 1 );
+	}
+
+	public function test_excluded_post_leaves_its_chunk(): void {
+		Filters\expectApplied( 'taseo_sitemap_excluded_post_ids' )->once()->with( array(), array( 88123 ), 'product' )->andReturn( array( '88123' ) );
+		$this->stub_indexable_row( array( 'id' => '9', 'is_indexable' => '1', 'sitemap_file_id' => '7' ) );
+
+		$this->wpdb->shouldReceive( 'update' )
+			->once()
+			->with( 'wp_taseo_indexables', array( 'sitemap_file_id' => null ), array( 'id' => 9 ) );
+		$this->files->shouldReceive( 'release_slot' )->once()->with( 7 )->andReturn( 4 );
+		$this->files->shouldNotReceive( 'mark_dirty' );
+
+		$this->assignment->handle_indexable_synced( 'post', 'product', 88123 );
+	}
+
+	public function test_excluded_unassigned_post_is_not_assigned(): void {
+		Filters\expectApplied( 'taseo_sitemap_excluded_post_ids' )->once()->andReturn( array( 88123 ) );
+		$this->stub_indexable_row( array( 'id' => '9', 'is_indexable' => '1', 'sitemap_file_id' => null ) );
+
+		$this->files->shouldNotReceive( 'find_open_tail_chunk' );
+		$this->wpdb->shouldNotReceive( 'update' );
+
+		$this->assignment->handle_indexable_synced( 'post', 'product', 88123 );
+	}
+
+	public function test_unusable_exclusion_answers_exclude_nothing(): void {
+		foreach ( array( null, true, array( 5, array( 88123 ) ) ) as $answer ) {
+			Filters\expectApplied( 'taseo_sitemap_excluded_post_ids' )->once()->andReturn( $answer );
+			$this->stub_indexable_row( array( 'id' => '9', 'is_indexable' => '1', 'sitemap_file_id' => '7' ) );
+			$this->files->shouldReceive( 'mark_dirty' )->once()->with( 7 );
+
+			$this->assignment->handle_indexable_synced( 'post', 'product', 88123 );
+		}
+	}
+
+	public function test_terms_and_family_urls_are_never_asked_about(): void {
+		Filters\expectApplied( 'taseo_sitemap_excluded_post_ids' )->never();
+		$this->stub_indexable_row( array( 'id' => '9', 'is_indexable' => '1', 'sitemap_file_id' => '7' ), 'term', 'category', 7 );
+		$this->files->shouldReceive( 'mark_dirty' )->once()->with( 7 );
+
+		$this->assignment->handle_indexable_synced( 'term', 'category', 7 );
+	}
+
+	/**
+	 * Make has_filter() true; Brain Monkey's expectations answer the filter.
+	 */
+	private function stub_batch_posts( array $subtypes ): void {
+		add_filter( 'taseo_sitemap_excluded_post_ids', '__return_empty_array' );
+		Functions\expect( '_prime_post_caches' )->once()->with( array_keys( $subtypes ) );
+		Functions\when( 'get_post' )->alias(
+			static function ( int $id ): \WP_Post {
+				$post     = Mockery::mock( 'WP_Post' );
+				$post->ID = $id;
+
+				return $post;
+			}
+		);
+		$this->subtypes->shouldReceive( 'resolve' )->andReturnUsing( static fn( \WP_Post $post ): string => $subtypes[ $post->ID ] );
+	}
+
+	public function test_a_backfill_batch_asks_once_per_family(): void {
+		$this->stub_batch_posts( array( 1 => 'item', 2 => 'item', 3 => 'auction' ) );
+		Filters\expectApplied( 'taseo_sitemap_excluded_post_ids' )->once()->with( array(), array( 1, 2 ), 'item' )->andReturn( array( 2 ) );
+		Filters\expectApplied( 'taseo_sitemap_excluded_post_ids' )->once()->with( array(), array( 3 ), 'auction' )->andReturn( array() );
+
+		$this->assignment->prime_exclusions( array( 1, 2, 3 ) );
+
+		// 1 stays, 2 leaves, 3 stays; none of them asks again.
+		$this->stub_indexable_row( array( 'id' => '11', 'is_indexable' => '1', 'sitemap_file_id' => '7' ), 'post', 'item', 1 );
+		$this->stub_indexable_row( array( 'id' => '12', 'is_indexable' => '1', 'sitemap_file_id' => '7' ), 'post', 'item', 2 );
+		$this->stub_indexable_row( array( 'id' => '13', 'is_indexable' => '1', 'sitemap_file_id' => '8' ), 'post', 'auction', 3 );
+		$this->files->shouldReceive( 'release_slot' )->once()->with( 7 )->andReturn( 4 );
+		$this->wpdb->shouldReceive( 'update' )->once()->with( 'wp_taseo_indexables', array( 'sitemap_file_id' => null ), array( 'id' => 12 ) );
+
+		$this->assignment->handle_indexable_synced( 'post', 'item', 1, false );
+		$this->assignment->handle_indexable_synced( 'post', 'item', 2, false );
+		$this->assignment->handle_indexable_synced( 'post', 'auction', 3, false );
+	}
+
+	public function test_batch_answers_are_forgotten_after_the_batch(): void {
+		$this->stub_batch_posts( array( 1 => 'item' ) );
+		Filters\expectApplied( 'taseo_sitemap_excluded_post_ids' )->twice()->andReturn( array( 1 ), array() );
+
+		$this->assignment->prime_exclusions( array( 1 ) );
+		$this->assignment->clear_primed_exclusions();
+
+		$this->stub_indexable_row( array( 'id' => '11', 'is_indexable' => '1', 'sitemap_file_id' => '7' ), 'post', 'item', 1 );
+		$this->files->shouldNotReceive( 'release_slot' );
+
+		$this->assignment->handle_indexable_synced( 'post', 'item', 1, false );
+	}
+
+	public function test_a_backfill_batch_loads_nothing_when_nothing_filters(): void {
+		Functions\expect( '_prime_post_caches' )->never();
+		$this->subtypes->shouldNotReceive( 'resolve' );
+
+		$this->assignment->prime_exclusions( array( 1, 2 ) );
+	}
+
+	public function test_assign_family_batch_steps_over_excluded_posts(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->settings->shouldReceive( 'get_sitemap_max_links' )->andReturn( 1000 );
+
+		$rows = array();
+		for ( $i = 1; $i <= 200; $i++ ) {
+			$rows[] = array( 'id' => (string) ( 1000 + $i ), 'object_type' => 'post', 'object_id' => (string) $i );
+		}
+
+		$this->wpdb->shouldReceive( 'prepare' )->once()->with( Mockery::any(), array( 'post', 'term', 'custom_page', 'product', 1000, 200 ) )->andReturn( 'BATCH_SQL' );
+		$this->wpdb->shouldReceive( 'get_results' )->once()->with( 'BATCH_SQL', ARRAY_A )->andReturn( $rows );
+		Filters\expectApplied( 'taseo_sitemap_excluded_post_ids' )->once()->with( array(), range( 1, 200 ), 'product' )->andReturn( range( 1, 200 ) );
+
+		$this->files->shouldNotReceive( 'find_open_tail_chunk' );
+		$this->wpdb->shouldNotReceive( 'update' );
+		Functions\expect( 'as_enqueue_async_action' )->once()->with( 'taseo_sitemap_assign_family', array( 'family' => 'product', 'after' => 1200 ), 'taseo' );
+
+		$this->assignment->handle_assign_family_action( 'product', 1000 );
+	}
+
+	/**
+	 * Stub recheck_posts()'s row lookup.
+	 */
+	private function stub_recheck_rows( array $post_ids, array $rows ): void {
+		$this->wpdb->shouldReceive( 'prepare' )
+			->once()
+			->with( Mockery::on( fn( string $sql ): bool => str_contains( $sql, "object_type = 'post' AND object_id IN (" ) && str_contains( $sql, 'is_indexable = 1' ) ), $post_ids )
+			->andReturn( 'RECHECK_SQL' );
+		$this->wpdb->shouldReceive( 'get_results' )->once()->with( 'RECHECK_SQL', ARRAY_A )->andReturn( $rows );
+	}
+
+	public function test_recheck_releases_excluded_posts_per_chunk_and_reassigns_the_rest(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->settings->shouldReceive( 'get_sitemap_max_links' )->andReturn( 1000 );
+		Actions\expectDone( 'taseo_indexable_synced' )->never();
+		Actions\expectDone( 'taseo_indexable_deleting' )->never();
+
+		$this->stub_recheck_rows(
+			array( 1, 2, 3, 4, 5 ),
+			array(
+				array( 'id' => '11', 'object_subtype' => 'item', 'object_id' => '1', 'sitemap_file_id' => '7' ),
+				array( 'id' => '12', 'object_subtype' => 'item', 'object_id' => '2', 'sitemap_file_id' => '7' ),
+				array( 'id' => '13', 'object_subtype' => 'item', 'object_id' => '3', 'sitemap_file_id' => null ), // Relisted.
+				array( 'id' => '14', 'object_subtype' => 'item', 'object_id' => '4', 'sitemap_file_id' => '7' ), // Untouched.
+				array( 'id' => '15', 'object_subtype' => 'item', 'object_id' => '5', 'sitemap_file_id' => null ), // Already out.
+			)
+		);
+		Filters\expectApplied( 'taseo_sitemap_excluded_post_ids' )->once()->with( array(), array( 1, 2, 3, 4, 5 ), 'item' )->andReturn( array( 1, 2, 5 ) );
+
+		$this->files->shouldReceive( 'find_open_tail_chunk' )->once()->with( 'item', 1000 )->andReturn( array( 'id' => '9' ) );
+		$this->files->shouldReceive( 'claim_slot' )->once()->with( 9, 1000 )->andReturn( true );
+		$this->wpdb->shouldReceive( 'update' )->once()->with( 'wp_taseo_indexables', array( 'sitemap_file_id' => 9 ), array( 'id' => 13 ) );
+
+		$this->wpdb->shouldReceive( 'prepare' )
+			->once()
+			->with( Mockery::on( fn( string $sql ): bool => str_contains( $sql, 'SET sitemap_file_id = NULL WHERE id IN (%d,%d) AND sitemap_file_id = %d' ) ), array( 11, 12, 7 ) )
+			->andReturn( 'RELEASE_SQL' );
+		$this->wpdb->shouldReceive( 'query' )->once()->with( 'RELEASE_SQL' )->andReturn( 2 );
+		$this->files->shouldReceive( 'release_slots' )->once()->with( 7, 2 )->andReturn( 40 );
+
+		$this->assignment->recheck_posts( array( '1', 2, 2, 0, 3, 4, 5 ) );
+	}
+
+	public function test_recheck_retires_a_chunk_it_emptied(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( false );
+		$this->stub_recheck_rows( array( 1 ), array( array( 'id' => '11', 'object_subtype' => 'item', 'object_id' => '1', 'sitemap_file_id' => '7' ) ) );
+		Filters\expectApplied( 'taseo_sitemap_excluded_post_ids' )->once()->andReturn( array( 1 ) );
+
+		$chunk = array( 'id' => '7', 'object_subtype' => 'item', 'chunk_number' => '1' );
+		$this->wpdb->shouldReceive( 'prepare' )->once()->andReturn( 'RELEASE_SQL' );
+		$this->wpdb->shouldReceive( 'query' )->once()->andReturn( 1 );
+		$this->files->shouldReceive( 'release_slots' )->once()->with( 7, 1 )->andReturn( 0 );
+		$this->files->shouldReceive( 'get' )->once()->with( 7 )->andReturn( $chunk );
+		$this->files->shouldReceive( 'tombstone_chunk' )->once()->with( 7 )->andReturn( true );
+		$this->storage->shouldReceive( 'delete' )->once()->with( $chunk );
+
+		$this->assignment->recheck_posts( array( 1 ) );
+	}
+
+	public function test_recheck_does_not_give_back_slots_another_process_released(): void {
+		$this->settings->shouldReceive( 'is_sitemap_enabled' )->andReturn( true );
+		$this->stub_recheck_rows( array( 1 ), array( array( 'id' => '11', 'object_subtype' => 'item', 'object_id' => '1', 'sitemap_file_id' => '7' ) ) );
+		Filters\expectApplied( 'taseo_sitemap_excluded_post_ids' )->once()->andReturn( array( 1 ) );
+		$this->wpdb->shouldReceive( 'prepare' )->once()->andReturn( 'RELEASE_SQL' );
+		$this->wpdb->shouldReceive( 'query' )->once()->andReturn( 0 );
+		$this->files->shouldNotReceive( 'release_slots' );
+
+		$this->assignment->recheck_posts( array( 1 ) );
+	}
+
+	public function test_recheck_of_nothing_queries_nothing(): void {
+		$this->wpdb->shouldNotReceive( 'get_results' );
+
+		$this->assignment->recheck_posts( array() );
+		$this->assignment->recheck_posts( array( 0, 'x' ) );
 	}
 }
