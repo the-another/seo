@@ -4,7 +4,7 @@ Tags: seo, open graph, schema, sitemap, breadcrumbs
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.3
-Stable tag: 1.10.1
+Stable tag: 1.11.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,10 @@ Reinstalling after a delete works fine — activation recreates the tables and t
 
 == Changelog ==
 
+
+= 1.11.0 - 2026-12-24 =
+* New: IndexNow submissions for published, changed and removed pages, off by default.
+* New: taseo_price_currency filter for listings priced in other currencies.
 
 = 1.10.1 - 2026-12-19 =
 * Change: the sitemap index is cached for at most 1 hour, so new sitemap files are seen the same day.
