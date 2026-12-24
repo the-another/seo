@@ -81,7 +81,8 @@ Reinstalling after a delete works fine — activation recreates the tables and t
 
 
 = 1.12.0 - 2026-12-24 =
-* Version bump
+* New: taseo_social_product and taseo_breadcrumb_trail filters.
+* Fix: the Organization schema has a url, and no empty Open Graph price tags are printed.
 
 = 1.11.0 - 2026-12-24 =
 * New: IndexNow submissions for published, changed and removed pages, off by default.
