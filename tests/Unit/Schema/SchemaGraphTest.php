@@ -10,6 +10,7 @@ use Mockery;
 use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use TheAnother\Plugin\SEO\Breadcrumbs\BreadcrumbTrail;
 use TheAnother\Plugin\SEO\Meta\CurrentContext;
@@ -270,6 +271,43 @@ class SchemaGraphTest extends TestCase {
 		}
 
 		$this->fail( 'No Product node found.' );
+	}
+
+	/**
+	 * A listing priced in another currency than the store's: the site that
+	 * knows the listing states it through taseo_price_currency. An answer
+	 * that is not a three letter code keeps the store currency.
+	 *
+	 * @param mixed  $filtered Filter answer.
+	 * @param string $expected Currency the Offer must state.
+	 */
+	#[RunInSeparateProcess]
+	#[TestWith( array( 'USD', 'USD' ) )]
+	#[TestWith( array( ' usd ', 'USD' ) )]
+	#[TestWith( array( '', 'CAD' ) )]
+	#[TestWith( array( 'US$', 'CAD' ) )]
+	#[TestWith( array( null, 'CAD' ) )]
+	public function test_offer_currency_can_be_stated_per_product( mixed $filtered, string $expected ): void {
+		$this->settings->shouldReceive( 'get_schema_type' )->with( 'product', Mockery::any() )->andReturn( 'Product' );
+
+		$ctx                   = $this->page_context();
+		$ctx['object_subtype'] = 'product';
+		$ctx['post_type']      = 'product';
+		$ctx['object_id']      = 88123;
+		$this->context->shouldReceive( 'resolve' )->andReturn( $ctx );
+
+		$product = Mockery::mock( 'WC_Product' );
+		$product->shouldReceive( 'get_sku' )->andReturn( 'VW-1' );
+		$product->shouldReceive( 'get_price' )->andReturn( '129.00' );
+		$product->shouldReceive( 'is_in_stock' )->andReturn( true );
+
+		Functions\when( 'wc_get_product' )->justReturn( $product );
+		Functions\when( 'get_woocommerce_currency' )->justReturn( 'CAD' );
+		Filters\expectApplied( 'taseo_price_currency' )->with( 'CAD', 88123 )->andReturn( $filtered );
+
+		$offers = array_column( $this->graph->build(), 'offers' );
+
+		$this->assertSame( $expected, $offers[0]['priceCurrency'] );
 	}
 
 	/**

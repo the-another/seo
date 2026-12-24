@@ -12,6 +12,7 @@ use TheAnother\Plugin\SEO\HookManager;
 use TheAnother\Plugin\SEO\Meta\CurrentContext;
 use TheAnother\Plugin\SEO\Meta\ImageResolver;
 use TheAnother\Plugin\SEO\Meta\MetaOutput;
+use TheAnother\Plugin\SEO\Meta\PriceCurrency;
 use TheAnother\Plugin\SEO\Settings\Settings;
 
 /**
@@ -117,7 +118,7 @@ class SocialOutput {
 
 		if ( $product ) {
 			echo '<meta property="product:price:amount" content="' . esc_attr( (string) $product->get_price() ) . '" />' . "\n";
-			echo '<meta property="product:price:currency" content="' . esc_attr( (string) get_woocommerce_currency() ) . '" />' . "\n";
+			echo '<meta property="product:price:currency" content="' . esc_attr( PriceCurrency::for_product( (int) $ctx['object_id'] ) ) . '" />' . "\n";
 			echo '<meta property="og:availability" content="' . esc_attr( $product->is_in_stock() ? 'instock' : 'oos' ) . '" />' . "\n";
 		}
 	}
