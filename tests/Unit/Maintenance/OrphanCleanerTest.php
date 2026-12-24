@@ -59,6 +59,7 @@ class OrphanCleanerTest extends TestCase {
 		// without limit over a 121k-row table.
 		Monkey\Functions\when( 'wp_suspend_cache_addition' )->justReturn( false );
 		Monkey\Functions\when( 'wp_cache_supports' )->justReturn( false );
+		Monkey\Functions\when( 'taxonomy_exists' )->justReturn( true );
 
 		$this->settings->shouldReceive( 'get_enabled_post_types' )->andReturn( array( 'post', 'product' ) )->byDefault();
 		$this->settings->shouldReceive( 'get_enabled_taxonomies' )->andReturn( array( 'category' ) )->byDefault();
@@ -723,20 +724,48 @@ class OrphanCleanerTest extends TestCase {
 		$this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS );
 	}
 
+	/**
+	 * One batch of system_page rows, which are never orphans.
+	 *
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function full_batch_of_system_pages(): array {
+		return array_fill( 0, OrphanCleaner::BATCH_SIZE, array( 'id' => 1, 'object_type' => 'system_page', 'object_subtype' => 'search', 'object_id' => 0 ) );
+	}
+
 	public function test_clears_the_query_log_and_runtime_cache_after_each_batch(): void {
-		$this->stub_row_scan( array() );
+		$this->stub_row_scan_batches( array( $this->full_batch_of_system_pages(), array() ) );
 		$this->wpdb->queries = array( 'logged' );
 		Monkey\Functions\when( 'wp_cache_supports' )->justReturn( true );
-		Monkey\Functions\expect( 'wp_cache_flush_runtime' )->once();
+		Monkey\Functions\expect( 'wp_cache_flush_runtime' )->twice();
+		// Suspending too would keep autoloaded options from being cached again.
+		Monkey\Functions\expect( 'wp_suspend_cache_addition' )->never();
 
 		$this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS );
 
 		$this->assertSame( array(), $this->wpdb->queries );
 	}
 
-	public function test_reports_progress_during_the_row_scan(): void {
-		$full = array_fill( 0, OrphanCleaner::BATCH_SIZE, array( 'id' => 1, 'object_type' => 'system_page', 'object_subtype' => 'search', 'object_id' => 0 ) );
-		$this->stub_row_scan_batches( array_fill( 0, intdiv( OrphanCleaner::PROGRESS_EVERY, OrphanCleaner::BATCH_SIZE ), $full ) );
+	public function test_deletes_term_rows_of_an_enabled_but_unregistered_taxonomy(): void {
+		$this->stub_row_scan(
+			array( array( 'id' => 1, 'object_type' => 'term', 'object_subtype' => 'category', 'object_id' => 5 ) )
+		);
+		$this->wpdb->shouldReceive( 'get_results' )
+			->with( Mockery::on( static fn( string $sql ): bool => str_contains( $sql, 'wp_term_taxonomy' ) ), ARRAY_A )
+			->andReturn( array( array( 'term_id' => '5', 'taxonomy' => 'category' ) ) );
+		Monkey\Functions\when( 'taxonomy_exists' )->justReturn( false );
+
+		$this->repository->shouldReceive( 'delete' )->once()->with( 'term', 'category', 5 );
+
+		$this->assertSame( 1, $this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS )['rows'] );
+	}
+
+	public function test_reports_progress_with_running_counts_at_each_interval(): void {
+		$batches = array_fill( 0, 2 * intdiv( OrphanCleaner::PROGRESS_EVERY, OrphanCleaner::BATCH_SIZE ), $this->full_batch_of_system_pages() );
+		// One orphan in the very first batch.
+		$batches[0][0] = array( 'id' => 1, 'object_type' => 'post', 'object_subtype' => 'post', 'object_id' => 10 );
+		$this->stub_row_scan_batches( $batches );
+		$this->stub_existing_posts( array() );
 
 		$reports = array();
 		$this->cleaner->clean(
@@ -747,7 +776,75 @@ class OrphanCleanerTest extends TestCase {
 			}
 		);
 
-		$this->assertSame( array( array( OrphanCleaner::PROGRESS_EVERY, 0 ) ), $reports );
+		$this->assertSame(
+			array( array( OrphanCleaner::PROGRESS_EVERY, 1 ), array( 2 * OrphanCleaner::PROGRESS_EVERY, 1 ) ),
+			$reports
+		);
+	}
+
+	/**
+	 * Make one query method fail the way wpdb does: empty result, error set.
+	 */
+	private function fail_query( string $method, string $needle, mixed $result ): void {
+		$this->wpdb->shouldReceive( $method )
+			->with( Mockery::on( static fn( string $sql ): bool => str_contains( $sql, $needle ) ), Mockery::any() )
+			->andReturnUsing( $this->failing( $result ) );
+	}
+
+	private function failing( mixed $result ): \Closure {
+		return function () use ( $result ) {
+			$this->wpdb->last_error = 'server has gone away';
+
+			return $result;
+		};
+	}
+
+	private function expect_failed_query(): void {
+		$this->repository->shouldNotReceive( 'delete' );
+		$this->repository->shouldNotReceive( 'purge_stale_subtypes' );
+		$this->expectException( RuntimeException::class );
+		$this->expectExceptionMessageMatches( '/server has gone away/' );
+	}
+
+	public function test_a_failed_row_scan_stops_the_run(): void {
+		$this->fail_query( 'get_results', 'SELECT id, object_type', array() );
+		$this->expect_failed_query();
+
+		$this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS );
+	}
+
+	public function test_a_failed_term_lookup_deletes_nothing(): void {
+		$this->stub_row_scan(
+			array( array( 'id' => 1, 'object_type' => 'term', 'object_subtype' => 'category', 'object_id' => 5 ) )
+		);
+		$this->fail_query( 'get_results', 'wp_term_taxonomy', array() );
+		$this->expect_failed_query();
+
+		$this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS );
+	}
+
+	public function test_a_failed_duplicate_scan_stops_the_run(): void {
+		$this->wpdb->shouldReceive( 'get_col' )->andReturnUsing( $this->failing( array() ) );
+		$this->expect_failed_query();
+
+		$this->cleaner->clean( false, OrphanCleaner::ONLY_DUPLICATES );
+	}
+
+	public function test_a_failed_family_guard_count_deletes_nothing(): void {
+		$this->families->shouldReceive( 'all' )->andReturn( array() );
+		$this->wpdb->shouldReceive( 'get_var' )->andReturnUsing( $this->failing( null ) );
+		$this->expect_failed_query();
+
+		$this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS );
+	}
+
+	public function test_a_failed_subtype_guard_count_deletes_nothing(): void {
+		$this->subtypes->shouldReceive( 'all' )->andReturn( array() );
+		$this->stub_registries();
+		$this->wpdb->shouldReceive( 'get_var' )->andReturnUsing( $this->failing( null ) );
+		$this->expect_failed_query();
+
+		$this->cleaner->clean( false, OrphanCleaner::ONLY_ROWS );
 	}
 
 	public function test_the_duplicate_scan_resumes_from_the_last_id_of_the_previous_batch(): void {

@@ -49,6 +49,20 @@ class CleanupCommandTest extends TestCase {
 		$this->assertStringContainsString( 'success', implode( "\n", \WP_CLI::$lines ) );
 	}
 
+	public function test_logs_the_progress_the_cleaner_reports(): void {
+		$this->cleaner->shouldReceive( 'clean' )->once()->andReturnUsing(
+			function ( bool $dry_run, ?string $only, callable $progress ): array {
+				$progress( 100000, 7 );
+
+				return $this->report();
+			}
+		);
+
+		$this->command->__invoke( array(), array() );
+
+		$this->assertStringContainsString( 'checked 100000 rows, 7 orphans so far', implode( "\n", \WP_CLI::$lines ) );
+	}
+
 	public function test_dry_run_passes_the_flag_through_and_labels_the_output(): void {
 		$this->cleaner->shouldReceive( 'clean' )->once()->with( true, null, Mockery::type( 'callable' ) )->andReturn( $this->report( 3 ) );
 

@@ -178,6 +178,9 @@ class OrphanCleaner {
 		);
 		// phpcs:enable
 
+		// A failed count reads as "no rows at risk" and would open the guard.
+		$this->assert_query_succeeded();
+
 		if ( 0 === $pushed ) {
 			return;
 		}
@@ -243,6 +246,9 @@ class OrphanCleaner {
 		);
 		// phpcs:enable
 
+		// A failed count reads as "no rows at risk" and would open the guard.
+		$this->assert_query_succeeded();
+
 		if ( 0 === $undeclared ) {
 			return;
 		}
@@ -287,9 +293,7 @@ class OrphanCleaner {
 		// once per distinct subtype rather than once per row.
 		$owning_post_type = array();
 
-		// The delete listeners and anything hooked to them may load posts;
-		// backends that cannot flush their runtime cache must not keep them.
-		wp_suspend_cache_addition( true );
+		$suspended = $this->suspend_cache_addition_if_unflushable();
 
 		try {
 			do {
@@ -349,7 +353,9 @@ class OrphanCleaner {
 			// finally, not a trailing call: an exception mid-scan would
 			// otherwise leave cache addition suspended for the rest of the
 			// process, silently disabling caching for every later command.
-			wp_suspend_cache_addition( false );
+			if ( $suspended ) {
+				wp_suspend_cache_addition( false );
+			}
 		}
 
 		return $removed;
@@ -472,9 +478,37 @@ class OrphanCleaner {
 		// Filled on every query when SAVEQUERIES is on.
 		$wpdb->queries = array();
 
-		if ( function_exists( 'wp_cache_supports' ) && wp_cache_supports( 'flush_runtime' ) ) {
+		if ( $this->can_flush_runtime_cache() ) {
 			wp_cache_flush_runtime();
 		}
+	}
+
+	/**
+	 * Whether the object cache can drop its in-process copy.
+	 *
+	 * @return bool True when it can.
+	 */
+	private function can_flush_runtime_cache(): bool {
+		return function_exists( 'wp_cache_supports' ) && wp_cache_supports( 'flush_runtime' );
+	}
+
+	/**
+	 * Stop a scan from growing a cache that cannot be flushed between batches.
+	 *
+	 * Where it can be flushed, adding stays on: a suspended cache cannot take
+	 * the autoloaded options back after a flush, and every get_option() for
+	 * the rest of the scan would query them again.
+	 *
+	 * @return bool True when addition was suspended and must be resumed.
+	 */
+	private function suspend_cache_addition_if_unflushable(): bool {
+		if ( $this->can_flush_runtime_cache() ) {
+			return false;
+		}
+
+		wp_suspend_cache_addition( true );
+
+		return true;
 	}
 
 	/**
@@ -512,7 +546,9 @@ class OrphanCleaner {
 		}
 
 		if ( 'term' === $type ) {
-			if ( ! in_array( $subtype, $taxonomies, true ) ) {
+			// An enabled taxonomy whose plugin is gone is out of scope too, even
+			// though its terms are still in the database.
+			if ( ! in_array( $subtype, $taxonomies, true ) || ! taxonomy_exists( $subtype ) ) {
 				return true;
 			}
 
@@ -555,9 +591,7 @@ class OrphanCleaner {
 		$collapsed  = 0;
 		$batch_size = 0;
 
-		// One get_post() per duplicate over an unbounded scan otherwise grows
-		// the object cache's runtime array without limit.
-		wp_suspend_cache_addition( true );
+		$suspended = $this->suspend_cache_addition_if_unflushable();
 
 		try {
 			do {
@@ -600,7 +634,9 @@ class OrphanCleaner {
 				$this->release_memory();
 			} while ( self::BATCH_SIZE === $batch_size );
 		} finally {
-			wp_suspend_cache_addition( false );
+			if ( $suspended ) {
+				wp_suspend_cache_addition( false );
+			}
 		}
 
 		return $collapsed;
