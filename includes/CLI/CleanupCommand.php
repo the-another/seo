@@ -90,7 +90,13 @@ class CleanupCommand {
 		}
 
 		try {
-			$report = $this->cleaner->clean( $dry_run, $only );
+			$report = $this->cleaner->clean(
+				$dry_run,
+				$only,
+				static function ( int $examined, int $orphans ): void {
+					WP_CLI::log( sprintf( 'checked %d rows, %d orphans so far', $examined, $orphans ) );
+				}
+			);
 		} catch ( RuntimeException $e ) {
 			WP_CLI::error( $e->getMessage() );
 

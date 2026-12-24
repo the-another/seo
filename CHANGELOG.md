@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- `wp taseo cleanup` now finishes on large sites. It looks up posts and terms once per batch of 500 rows instead of once per row, clears the query log and runtime object cache between batches, and reports progress every 100,000 rows. It also stops with an error if one of these lookups fails, instead of treating the answer as "nothing exists"; this covers the checks for an inactive provider plugin too. ([#52](https://github.com/the-another/seo/issues/52))
+
 ## [1.13.0] - 2026-12-24
 
 ### Added
