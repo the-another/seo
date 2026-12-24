@@ -864,4 +864,23 @@ class IndexableBackfillTest extends TestCase {
 
 		$this->backfill->process_batch( 'posts:post' );
 	}
+
+	public function test_a_post_batch_is_announced_once_before_it_is_synced(): void {
+		$this->in_flight( 'posts:post', array( 'last_id' => 10 ) );
+		$this->wpdb->shouldReceive( 'get_col' )->andReturn( array( '11', '12' ) );
+
+		$announced = false;
+		Actions\expectDone( 'taseo_backfill_posts_batch' )->once()->with( array( 11, 12 ) )->whenHappen(
+			static function () use ( &$announced ): void {
+				$announced = true;
+			}
+		);
+		$this->sync->shouldReceive( 'sync_post' )->twice()->andReturnUsing(
+			static function () use ( &$announced ): void {
+				self::assertTrue( $announced );
+			}
+		);
+
+		$this->backfill->process_batch( 'posts:post' );
+	}
 }

@@ -181,6 +181,23 @@ class SitemapFileRepositoryTest extends TestCase {
 		$this->assertSame( 0, $this->files->release_slot( 7 ) );
 	}
 
+	public function test_release_slots_gives_several_back_without_underflow(): void {
+		$this->wpdb->shouldReceive( 'prepare' )
+			->once()
+			->with(
+				Mockery::on( fn( string $sql ): bool => str_contains( $sql, 'IF( link_count > %d, link_count - %d, 0 )' ) && str_contains( $sql, 'is_dirty = 1' ) ),
+				12,
+				12,
+				7
+			)
+			->andReturn( 'DEC_SQL' );
+		$this->wpdb->shouldReceive( 'query' )->once()->with( 'DEC_SQL' )->andReturn( 1 );
+		$this->wpdb->shouldReceive( 'prepare' )->once()->with( Mockery::on( fn( string $sql ): bool => str_contains( $sql, 'SELECT link_count' ) ), 7 )->andReturn( 'COUNT_SQL' );
+		$this->wpdb->shouldReceive( 'get_var' )->once()->with( 'COUNT_SQL' )->andReturn( '3' );
+
+		$this->assertSame( 3, $this->files->release_slots( 7, 12 ) );
+	}
+
 	public function test_get_by_subtype_and_number_finds_the_row(): void {
 		$this->wpdb->shouldReceive( 'prepare' )
 			->once()

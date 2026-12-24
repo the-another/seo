@@ -293,4 +293,62 @@ test.describe( 'sitemap', () => {
 		expect( resurrectedIndex ).toContain( 'e2e_family-sitemap-' );
 		expect( ( await request.get( '/e2e_family-sitemap-1.xml' ) ).status() ).toBe( 200 );
 	} );
+
+	test( 'an excluded post leaves its file, survives a rescan and comes back', async ( {
+		request,
+	} ) => {
+		const wpDir = findWpDir();
+		test.skip( null === wpDir, 'requires the e2e container' );
+
+		const exclude =
+			"add_filter( 'taseo_sitemap_excluded_post_ids', static fn( $out, $ids ) => array_intersect( $ids, array( (int) get_option( 'taseo_e2e_excluded' ) ) ), 10, 2 );";
+		const state = (): string =>
+			wpCli(
+				[
+					'eval',
+					"$r = \\TheAnother\\Plugin\\SEO\\Container::get_instance()->get( 'indexable_repository' )->find_for_post( (int) get_option( 'taseo_e2e_excluded' ) ); echo 'indexable=' . $r['is_indexable'] . ' listed=' . ( null === $r['sitemap_file_id'] ? 0 : 1 );",
+				],
+				wpDir!
+			);
+		const listed = async (): Promise<boolean> =>
+			( await ( await request.get( '/post-sitemap-1.xml' ) ).text() ).includes( 'e2e-excluded-post' );
+
+		wpCli(
+			[
+				'eval',
+				"update_option( 'taseo_e2e_excluded', wp_insert_post( array( 'post_title' => 'E2E excluded post', 'post_name' => 'e2e-excluded-post', 'post_status' => 'publish' ) ) );",
+			],
+			wpDir!
+		);
+		forceSitemapSweep( wpDir! );
+		expect( await listed() ).toBe( true );
+
+		const recheck = "taseo_sitemap_recheck_posts( array( (int) get_option( 'taseo_e2e_excluded' ) ) );";
+		wpCli( [ 'eval', exclude + recheck ], wpDir! );
+		forceSitemapSweep( wpDir! );
+		expect( await listed() ).toBe( false );
+		expect( state() ).toContain( 'indexable=1 listed=0' );
+		expect( ( await request.get( '/e2e-excluded-post/' ) ).status() ).toBe( 200 );
+
+		// Neither a rescan nor the family job brings it back.
+		wpCli(
+			[
+				'eval',
+				exclude +
+					"$c = \\TheAnother\\Plugin\\SEO\\Container::get_instance(); $c->get( 'indexable_backfill' )->dispatch( 'full', false, array( 'posts:post' ) ); $c->get( 'indexable_backfill' )->process_batch( 'posts:post' ); $c->get( 'sitemap_assignment' )->assign_family_batch( 'post' );",
+			],
+			wpDir!
+		);
+		expect( state() ).toContain( 'indexable=1 listed=0' );
+
+		// Nothing excludes it anymore.
+		wpCli( [ 'eval', recheck ], wpDir! );
+		forceSitemapSweep( wpDir! );
+		expect( await listed() ).toBe( true );
+
+		wpCli(
+			[ 'eval', "wp_delete_post( (int) get_option( 'taseo_e2e_excluded' ), true ); delete_option( 'taseo_e2e_excluded' );" ],
+			wpDir!
+		);
+	} );
 } );

@@ -11,6 +11,7 @@ namespace TheAnother\Plugin\SEO\Sitemap;
 use TheAnother\Plugin\SEO\Database\IndexablesTable;
 use TheAnother\Plugin\SEO\Database\SitemapFilesTable;
 use TheAnother\Plugin\SEO\HookManager;
+use TheAnother\Plugin\SEO\Indexable\PostSubtypes;
 use TheAnother\Plugin\SEO\Settings\Settings;
 
 /**
@@ -66,16 +67,33 @@ class SitemapAssignment {
 	public const ASSIGN_BATCH_SIZE = 200;
 
 	/**
+	 * Posts read per query by recheck_posts().
+	 *
+	 * @var int
+	 */
+	private const RECHECK_BATCH_SIZE = 500;
+
+	/**
+	 * Exclusion answers for the backfill batch in progress, so a rescan asks
+	 * the filter once per batch: subtype => post ID => excluded.
+	 *
+	 * @var array<string, array<int, bool>>
+	 */
+	private array $primed_exclusions = array();
+
+	/**
 	 * Constructor.
 	 *
 	 * @param SitemapFileRepository $files    Registry repository.
 	 * @param SitemapStorage        $storage  Storage seam (for immediate unlink at zero links).
 	 * @param Settings              $settings Settings.
+	 * @param PostSubtypes          $subtypes Post subtype registry.
 	 */
 	public function __construct(
 		private readonly SitemapFileRepository $files,
 		private readonly SitemapStorage $storage,
-		private readonly Settings $settings
+		private readonly Settings $settings,
+		private readonly PostSubtypes $subtypes
 	) {
 	}
 
@@ -88,7 +106,9 @@ class SitemapAssignment {
 	public function init( HookManager $hook_manager ): void {
 		$hook_manager->register_action( 'taseo_indexable_synced', array( $this, 'handle_indexable_synced' ), 10, 4 );
 		$hook_manager->register_action( 'taseo_indexable_deleting', array( $this, 'handle_indexable_deleting' ), 10, 3 );
-		$hook_manager->register_action( self::ASSIGN_FAMILY_HOOK, array( $this, 'handle_assign_family_action' ) );
+		$hook_manager->register_action( self::ASSIGN_FAMILY_HOOK, array( $this, 'handle_assign_family_action' ), 10, 2 );
+		$hook_manager->register_action( 'taseo_backfill_posts_batch', array( $this, 'prime_exclusions' ) );
+		$hook_manager->register_action( 'taseo_maintenance_finished', array( $this, 'clear_primed_exclusions' ) );
 	}
 
 	/**
@@ -130,6 +150,16 @@ class SitemapAssignment {
 		if ( ! (bool) (int) $row['is_indexable'] ) {
 			// Releases are never gated on the enabled toggle: counters must
 			// stay true even while sitemap output is switched off.
+			if ( null !== $chunk_id ) {
+				$this->release( (int) $row['id'], $chunk_id );
+			}
+
+			return;
+		}
+
+		if ( 'post' === $object_type && $this->is_excluded( $object_subtype, $object_id ) ) {
+			// Out of the files, but still indexable: a release here is not a
+			// removal of the page.
 			if ( null !== $chunk_id ) {
 				$this->release( (int) $row['id'], $chunk_id );
 			}
@@ -186,6 +216,184 @@ class SitemapAssignment {
 
 		// The key names files and routes: anything else falls back.
 		return is_string( $group ) && 1 === preg_match( '/^[a-z0-9_-]{1,32}$/', $group ) ? $group : $object_subtype;
+	}
+
+	/**
+	 * The posts another plugin leaves out of the sitemaps.
+	 *
+	 * @param string          $family   Object subtype the posts share.
+	 * @param array<int, int> $post_ids Post IDs.
+	 * @return array<int, int> Excluded IDs, a subset of $post_ids.
+	 */
+	private function excluded_ids( string $family, array $post_ids ): array {
+		if ( array() === $post_ids ) {
+			return array();
+		}
+
+		/**
+		 * Filters which posts are left out of the sitemap files.
+		 *
+		 * The posts stay indexable: nothing else about their pages changes.
+		 * Asked once per batch and family wherever rows are given to files:
+		 * a rescan, taseo_sitemap_recheck_posts() and enabling a family pass
+		 * many IDs, saving one post passes one. An answer that changes with
+		 * time takes effect when the post is next synced or passed to
+		 * taseo_sitemap_recheck_posts().
+		 *
+		 * @since 1.13.0
+		 *
+		 * @param array<int, int> $excluded IDs to leave out.
+		 * @param array<int, int> $post_ids IDs asked about.
+		 * @param string          $family   Object subtype of the posts: the post type,
+		 *                                  or a subtype declared for it.
+		 */
+		$excluded = apply_filters( 'taseo_sitemap_excluded_post_ids', array(), $post_ids, $family );
+
+		if ( ! is_array( $excluded ) || array() === $excluded ) {
+			return array();
+		}
+
+		return array_values( array_intersect( $post_ids, array_map( 'intval', array_filter( $excluded, 'is_scalar' ) ) ) );
+	}
+
+	/**
+	 * Whether one post is left out, from the current backfill batch's answers
+	 * when it is part of one.
+	 *
+	 * @param string $family  Object subtype.
+	 * @param int    $post_id Post ID.
+	 * @return bool
+	 */
+	private function is_excluded( string $family, int $post_id ): bool {
+		return $this->primed_exclusions[ $family ][ $post_id ] ?? ( array() !== $this->excluded_ids( $family, array( $post_id ) ) );
+	}
+
+	/**
+	 * Ask about a whole backfill batch before its rows are synced one by one.
+	 *
+	 * @param array<int, int> $post_ids Post IDs of the batch.
+	 * @return void
+	 */
+	public function prime_exclusions( array $post_ids ): void {
+		$this->clear_primed_exclusions();
+
+		if ( ! has_filter( 'taseo_sitemap_excluded_post_ids' ) ) {
+			return;
+		}
+
+		// One load for the batch instead of one per post; the sync that
+		// follows reads the same posts.
+		_prime_post_caches( $post_ids );
+
+		$families = array();
+
+		foreach ( $post_ids as $post_id ) {
+			$post = get_post( $post_id );
+
+			if ( $post ) {
+				$families[ $this->subtypes->resolve( $post ) ][] = (int) $post_id;
+			}
+		}
+
+		foreach ( $families as $family => $ids ) {
+			$this->primed_exclusions[ $family ] = array_replace(
+				array_fill_keys( $ids, false ),
+				array_fill_keys( $this->excluded_ids( (string) $family, $ids ), true )
+			);
+		}
+	}
+
+	/**
+	 * Forget the backfill batch's answers.
+	 *
+	 * @return void
+	 */
+	public function clear_primed_exclusions(): void {
+		$this->primed_exclusions = array();
+	}
+
+	/**
+	 * Re-evaluate posts whose exclusion may have changed.
+	 *
+	 * Posts now excluded leave their files, and indexable posts no longer
+	 * excluded join one. The files involved are marked dirty for the sweep;
+	 * a file left empty is removed at once, as on any release. Writes no
+	 * synced column and fires no sync action, so nothing is announced.
+	 *
+	 * @param array<int, mixed> $post_ids Post IDs.
+	 * @return void
+	 */
+	public function recheck_posts( array $post_ids ): void {
+		$post_ids = array_filter( array_map( 'intval', $post_ids ), static fn( int $post_id ): bool => $post_id > 0 );
+
+		foreach ( array_chunk( array_unique( $post_ids ), self::RECHECK_BATCH_SIZE ) as $batch ) {
+			$this->recheck_batch( $batch );
+		}
+	}
+
+	/**
+	 * One batch of recheck_posts().
+	 *
+	 * @param array<int, int> $post_ids Post IDs.
+	 * @return void
+	 */
+	private function recheck_batch( array $post_ids ): void {
+		global $wpdb;
+
+		$table        = IndexablesTable::get_table_name();
+		$placeholders = implode( ',', array_fill( 0, count( $post_ids ), '%d' ) );
+
+		// Served by the object_lookup_by_id key.
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT id, object_subtype, object_id, sitemap_file_id FROM {$table}
+				WHERE object_type = 'post' AND object_id IN ({$placeholders}) AND is_indexable = 1",
+				$post_ids
+			),
+			ARRAY_A
+		);
+		// phpcs:enable
+
+		$families = array();
+
+		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			$families[ (string) $row['object_subtype'] ][] = $row;
+		}
+
+		$leaving = array();
+		$enabled = $this->settings->is_sitemap_enabled();
+
+		foreach ( $families as $family => $family_rows ) {
+			$family   = (string) $family;
+			$excluded = array_flip( $this->excluded_ids( $family, array_map( 'intval', array_column( $family_rows, 'object_id' ) ) ) );
+
+			foreach ( $family_rows as $row ) {
+				$post_id = (int) $row['object_id'];
+
+				if ( isset( $excluded[ $post_id ] ) ) {
+					if ( null !== $row['sitemap_file_id'] ) {
+						$leaving[ (int) $row['sitemap_file_id'] ][] = (int) $row['id'];
+					}
+
+					continue;
+				}
+
+				if ( null !== $row['sitemap_file_id'] || ! $enabled ) {
+					continue;
+				}
+
+				$group = $this->group_for( 'post', $family, $post_id );
+
+				if ( $this->is_family_allowed( 'post', $group ) ) {
+					$this->assign( (int) $row['id'], $group );
+				}
+			}
+		}
+
+		foreach ( $leaving as $chunk_id => $indexable_ids ) {
+			$this->release_many( $indexable_ids, $chunk_id );
+		}
 	}
 
 	/**
@@ -279,10 +487,48 @@ class SitemapAssignment {
 	private function release( int $indexable_id, int $chunk_id ): void {
 		$this->set_pointer( $indexable_id, null );
 
-		if ( 0 !== $this->files->release_slot( $chunk_id ) ) {
-			return;
+		if ( 0 === $this->files->release_slot( $chunk_id ) ) {
+			$this->retire( $chunk_id );
 		}
+	}
 
+	/**
+	 * Release several rows of one chunk with one write per table.
+	 *
+	 * Only rows still in the chunk are cleared and counted, so a row another
+	 * process released meanwhile is not given back twice.
+	 *
+	 * @param array<int, int> $indexable_ids Indexable row IDs.
+	 * @param int             $chunk_id      Chunk row ID.
+	 * @return void
+	 */
+	private function release_many( array $indexable_ids, int $chunk_id ): void {
+		global $wpdb;
+
+		$table        = IndexablesTable::get_table_name();
+		$placeholders = implode( ',', array_fill( 0, count( $indexable_ids ), '%d' ) );
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+		$released = (int) $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE {$table} SET sitemap_file_id = NULL WHERE id IN ({$placeholders}) AND sitemap_file_id = %d",
+				array_merge( $indexable_ids, array( $chunk_id ) )
+			)
+		);
+		// phpcs:enable
+
+		if ( $released > 0 && 0 === $this->files->release_slots( $chunk_id, $released ) ) {
+			$this->retire( $chunk_id );
+		}
+	}
+
+	/**
+	 * Tombstone a chunk that reached zero links and delete its file.
+	 *
+	 * @param int $chunk_id Chunk row ID.
+	 * @return void
+	 */
+	private function retire( int $chunk_id ): void {
 		$chunk = $this->files->get( $chunk_id );
 
 		if ( null === $chunk ) {
@@ -390,14 +636,15 @@ class SitemapAssignment {
 	 * IndexableBackfill::handle_batch_action).
 	 *
 	 * @param mixed $family Family key (named-arg binding), or legacy array args.
+	 * @param mixed $after  Indexable row ID to continue after; absent on a chain's first job.
 	 * @return void
 	 */
-	public function handle_assign_family_action( $family = '' ): void {
+	public function handle_assign_family_action( $family = '', $after = 0 ): void {
 		if ( is_array( $family ) ) {
 			$family = $family['family'] ?? '';
 		}
 
-		$this->assign_family_batch( (string) $family );
+		$this->assign_family_batch( (string) $family, (int) $after );
 	}
 
 	/**
@@ -405,10 +652,14 @@ class SitemapAssignment {
 	 * while a full batch was found (the SitemapSweeper::handle_sweep
 	 * pattern). No-ops if the family or the feature was disabled meanwhile.
 	 *
+	 * The chain walks by row ID: excluded rows stay unassigned, so starting
+	 * each batch from the first unassigned row would find them forever.
+	 *
 	 * @param string $family Family key.
+	 * @param int    $after  Indexable row ID to continue after.
 	 * @return void
 	 */
-	public function assign_family_batch( string $family ): void {
+	public function assign_family_batch( string $family, int $after = 0 ): void {
 		if ( '' === $family || ! $this->settings->is_sitemap_enabled() || ! $this->settings->is_sitemap_family_enabled( $family ) ) {
 			return;
 		}
@@ -421,30 +672,44 @@ class SitemapAssignment {
 		// Not narrowed to one object type: subtype keys are unique across
 		// post types, taxonomies, and families (both registries reject
 		// colliding keys), so the subtype alone identifies the rows. Keeping
-		// the query type-agnostic also means the scheduled action's argument
-		// shape never had to change, so jobs queued by an older build still
-		// reconcile correctly.
+		// the query type-agnostic also keeps jobs queued by an older build,
+		// which carry the family alone, reconciling correctly.
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT id, object_type, object_id FROM {$table}
-				WHERE object_type IN ({$placeholders}) AND object_subtype = %s AND is_indexable = 1 AND sitemap_file_id IS NULL
+				WHERE object_type IN ({$placeholders}) AND object_subtype = %s AND is_indexable = 1 AND sitemap_file_id IS NULL AND id > %d
 				ORDER BY id ASC
 				LIMIT %d",
-				array_merge( self::SITEMAP_TYPES, array( $family, self::ASSIGN_BATCH_SIZE ) )
+				array_merge( self::SITEMAP_TYPES, array( $family, $after, self::ASSIGN_BATCH_SIZE ) )
 			),
 			ARRAY_A
 		);
 		// phpcs:enable
 
-		$rows = is_array( $rows ) ? $rows : array();
+		$rows     = is_array( $rows ) ? $rows : array();
+		$posts    = array_filter( $rows, static fn( array $row ): bool => 'post' === $row['object_type'] );
+		$excluded = array_flip( $this->excluded_ids( $family, array_map( 'intval', array_column( $posts, 'object_id' ) ) ) );
 
 		foreach ( $rows as $row ) {
+			if ( 'post' === $row['object_type'] && isset( $excluded[ (int) $row['object_id'] ] ) ) {
+				continue;
+			}
+
 			$this->assign( (int) $row['id'], $this->group_for( (string) $row['object_type'], $family, (int) $row['object_id'] ) );
 		}
 
 		if ( self::ASSIGN_BATCH_SIZE === count( $rows ) && function_exists( 'as_enqueue_async_action' ) ) {
-			as_enqueue_async_action( self::ASSIGN_FAMILY_HOOK, array( 'family' => $family ), self::GROUP );
+			$last = end( $rows );
+
+			as_enqueue_async_action(
+				self::ASSIGN_FAMILY_HOOK,
+				array(
+					'family' => $family,
+					'after'  => (int) $last['id'],
+				),
+				self::GROUP
+			);
 		}
 	}
 }

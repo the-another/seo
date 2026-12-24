@@ -845,6 +845,19 @@ class IndexableBackfill {
 			}
 		}
 
+		if ( ! $terms && array() !== $rows ) {
+			/**
+			 * Fires before a batch of posts is synced one by one, so a
+			 * listener can look the whole batch up at once.
+			 * `taseo_maintenance_finished` ends the batch.
+			 *
+			 * @since 1.13.0
+			 *
+			 * @param array<int, int> $post_ids Post IDs of the batch.
+			 */
+			do_action( 'taseo_backfill_posts_batch', array_map( 'intval', $rows ) );
+		}
+
 		foreach ( $rows as $row ) {
 			if ( $terms ) {
 				$this->sync->sync_term( (int) $row->term_id, (string) $row->taxonomy );

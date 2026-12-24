@@ -83,3 +83,24 @@ if ( ! function_exists( 'taseo_sitemap_delete_family' ) ) {
 		Container::get_instance()->get( 'sitemap_external_urls' )->delete_family( $family );
 	}
 }
+
+if ( ! function_exists( 'taseo_sitemap_recheck_posts' ) ) {
+	/**
+	 * Re-evaluate which of these posts belong in the sitemaps.
+	 *
+	 * Call it when the answer of a `taseo_sitemap_excluded_post_ids` filter
+	 * changes for posts that were not saved, e.g. because time passed. Posts
+	 * now excluded leave their sitemap file, posts no longer excluded join
+	 * one; the files are rewritten by the next sweep. The pages themselves
+	 * stay indexable. Any number of IDs is read in batches of 500; unknown
+	 * and non-indexable posts are ignored.
+	 *
+	 * @since 1.13.0
+	 *
+	 * @param array $post_ids Post IDs.
+	 * @return void
+	 */
+	function taseo_sitemap_recheck_posts( array $post_ids ): void {
+		Container::get_instance()->get( 'sitemap_assignment' )->recheck_posts( $post_ids );
+	}
+}
