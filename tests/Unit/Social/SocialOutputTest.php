@@ -154,6 +154,61 @@ class SocialOutputTest extends TestCase {
 		$this->assertStringContainsString( '<meta property="og:availability" content="instock" />', $html );
 	}
 
+	/**
+	 * Print the tags of a product WooCommerce calls in stock.
+	 *
+	 * @param string $price WooCommerce price.
+	 * @return string HTML.
+	 */
+	private function print_product( string $price ): string {
+		$ctx                   = $this->page_context();
+		$ctx['object_subtype'] = 'product';
+		$ctx['post_type']      = 'product';
+		$ctx['object_id']      = 88123;
+		$this->context->shouldReceive( 'resolve' )->andReturn( $ctx );
+
+		$product = Mockery::mock( 'WC_Product' );
+		$product->shouldReceive( 'get_price' )->andReturn( $price );
+		$product->shouldReceive( 'is_in_stock' )->andReturn( true );
+
+		Functions\when( 'wc_get_product' )->justReturn( $product );
+		Functions\when( 'get_woocommerce_currency' )->justReturn( 'CAD' );
+
+		ob_start();
+		$this->social->print_tags();
+
+		return (string) ob_get_clean();
+	}
+
+	public function test_a_listing_can_withhold_its_availability_and_state_its_own_price(): void {
+		Filters\expectApplied( 'taseo_social_product' )
+			->once()
+			->with( array( 'price' => '1', 'availability' => 'instock' ), 88123 )
+			->andReturn( array( 'price' => '50.00', 'availability' => '' ) );
+
+		$html = $this->print_product( '1' );
+
+		$this->assertStringContainsString( '<meta property="product:price:amount" content="50.00" />', $html );
+		$this->assertStringContainsString( 'product:price:currency', $html );
+		$this->assertStringNotContainsString( 'og:availability', $html );
+	}
+
+	public function test_a_product_with_no_price_prints_no_price_tags(): void {
+		$html = $this->print_product( '' );
+
+		$this->assertStringNotContainsString( 'product:price', $html );
+		$this->assertStringContainsString( '<meta property="og:availability" content="instock" />', $html );
+	}
+
+	public function test_a_non_array_social_product_answer_keeps_woocommerce_values(): void {
+		Filters\expectApplied( 'taseo_social_product' )->andReturn( null );
+
+		$html = $this->print_product( '129.00' );
+
+		$this->assertStringContainsString( 'product:price:amount" content="129.00"', $html );
+		$this->assertStringContainsString( 'og:availability" content="instock"', $html );
+	}
+
 	public function test_twitter_disabled_suppresses_twitter_but_not_og(): void {
 		$this->settings->shouldReceive( 'is_twitter_enabled' )->andReturn( false );
 		$this->context->shouldReceive( 'resolve' )->andReturn( $this->page_context() );

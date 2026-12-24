@@ -92,7 +92,28 @@ class BreadcrumbTrail {
 			'url'   => (string) get_permalink( $post ),
 		);
 
-		return $trail;
+		/**
+		 * Filters the breadcrumb trail of a single post.
+		 *
+		 * One trail feeds the visible breadcrumbs and the BreadcrumbList, so
+		 * both follow the answer. For content whose real parents are not its
+		 * archive or its category: a listing filed by location, for example.
+		 * Crumbs without a title and a url are dropped; an answer with none
+		 * left keeps the trail.
+		 *
+		 * @since 1.12.0
+		 *
+		 * @param array<int, array{title: string, url: string}> $trail Trail, home first, current page last.
+		 * @param WP_Post                                       $post  Current post.
+		 */
+		$filtered = apply_filters( 'taseo_breadcrumb_trail', $trail, $post );
+
+		$filtered = array_filter(
+			is_array( $filtered ) ? $filtered : array(),
+			static fn( $crumb ): bool => is_array( $crumb ) && is_string( $crumb['title'] ?? null ) && is_string( $crumb['url'] ?? null )
+		);
+
+		return array() !== $filtered ? array_values( $filtered ) : $trail;
 	}
 
 	/**
