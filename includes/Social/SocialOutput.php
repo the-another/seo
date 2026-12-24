@@ -117,9 +117,50 @@ class SocialOutput {
 		}
 
 		if ( $product ) {
-			echo '<meta property="product:price:amount" content="' . esc_attr( (string) $product->get_price() ) . '" />' . "\n";
-			echo '<meta property="product:price:currency" content="' . esc_attr( PriceCurrency::for_product( (int) $ctx['object_id'] ) ) . '" />' . "\n";
-			echo '<meta property="og:availability" content="' . esc_attr( $product->is_in_stock() ? 'instock' : 'oos' ) . '" />' . "\n";
+			$this->print_product_tags( $product, (int) $ctx['object_id'] );
+		}
+	}
+
+	/**
+	 * Price and availability tags of a product page.
+	 *
+	 * An empty value prints no tag: a blank amount says nothing, and a
+	 * currency says nothing without one.
+	 *
+	 * @param object $product    WC product.
+	 * @param int    $product_id Product ID.
+	 * @return void
+	 */
+	private function print_product_tags( object $product, int $product_id ): void {
+		$values = array(
+			'price'        => (string) $product->get_price(),
+			'availability' => $product->is_in_stock() ? 'instock' : 'oos',
+		);
+
+		/**
+		 * Filters the price and availability a product page states in Open Graph.
+		 *
+		 * WooCommerce knows a price and a stock status. A listing sold another
+		 * way, by auction for example, states its own here, or returns '' to
+		 * print no tag. A non-array answer keeps WooCommerce's values.
+		 *
+		 * @since 1.12.0
+		 *
+		 * @param array{price: string, availability: string} $values     Values.
+		 * @param int                                        $product_id Product ID.
+		 */
+		$filtered     = apply_filters( 'taseo_social_product', $values, $product_id );
+		$values       = is_array( $filtered ) ? $filtered : $values;
+		$price        = trim( (string) ( $values['price'] ?? '' ) );
+		$availability = trim( (string) ( $values['availability'] ?? '' ) );
+
+		if ( '' !== $price ) {
+			echo '<meta property="product:price:amount" content="' . esc_attr( $price ) . '" />' . "\n";
+			echo '<meta property="product:price:currency" content="' . esc_attr( PriceCurrency::for_product( $product_id ) ) . '" />' . "\n";
+		}
+
+		if ( '' !== $availability ) {
+			echo '<meta property="og:availability" content="' . esc_attr( $availability ) . '" />' . "\n";
 		}
 	}
 

@@ -360,6 +360,12 @@ class SchemaGraphTest extends TestCase {
 		$this->assertSame( 'https://cdn.example.com/logo.png', $this->find_identity_node( $graph )['logo'] );
 	}
 
+	public function test_the_identity_states_the_sites_url(): void {
+		$this->context->shouldReceive( 'resolve' )->andReturn( $this->page_context() );
+
+		$this->assertSame( home_url( '/' ), $this->find_identity_node( $this->graph->build() )['url'] );
+	}
+
 	public function test_the_logo_filter_is_applied_last(): void {
 		Filters\expectApplied( 'taseo_logo_url' )->andReturn( 'https://filtered.example.com/logo.png' );
 		$this->settings->shouldReceive( 'get_site_logo_url' )->andReturn( 'https://cdn.example.com/logo.png' );

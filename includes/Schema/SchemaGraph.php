@@ -213,6 +213,7 @@ class SchemaGraph {
 			'@type' => 'person' === $this->settings->get_site_represents() ? 'Person' : 'Organization',
 			'@id'   => $identity_id,
 			'name'  => $this->settings->get_site_represents_name(),
+			'url'   => (string) home_url( '/' ),
 		);
 
 		$logo_url = ImageResolver::first(

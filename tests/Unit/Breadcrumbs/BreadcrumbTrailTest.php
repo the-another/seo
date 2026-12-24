@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace TheAnother\Plugin\SEO\Tests\Breadcrumbs;
 
 use Brain\Monkey;
+use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
 use Mockery;
 use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
@@ -71,6 +72,28 @@ class BreadcrumbTrailTest extends TestCase {
 			),
 			$this->trail->build()
 		);
+	}
+
+	public function test_the_trail_filter_has_the_last_word(): void {
+		$post = $this->mock_singular_post( 512, 'page', 'About Us' );
+		Functions\when( 'get_ancestors' )->justReturn( array() );
+		Functions\when( 'get_post_type_archive_link' )->justReturn( false );
+		Functions\when( 'get_the_terms' )->justReturn( false );
+
+		$replacement = array( array( 'title' => 'Ohio', 'url' => 'https://example.com/ohio/' ) );
+		Filters\expectApplied( 'taseo_breadcrumb_trail' )->once()->with( Mockery::type( 'array' ), $post )->andReturn( $replacement );
+
+		$this->assertSame( $replacement, $this->trail->build() );
+	}
+
+	public function test_a_non_array_trail_answer_keeps_the_trail(): void {
+		$this->mock_singular_post( 512, 'page', 'About Us' );
+		Functions\when( 'get_ancestors' )->justReturn( array() );
+		Functions\when( 'get_post_type_archive_link' )->justReturn( false );
+		Functions\when( 'get_the_terms' )->justReturn( false );
+		Filters\expectApplied( 'taseo_breadcrumb_trail' )->andReturn( false );
+
+		$this->assertCount( 2, $this->trail->build() );
 	}
 
 	public function test_product_trail_includes_archive_and_term_ancestors(): void {

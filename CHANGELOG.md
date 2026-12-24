@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `taseo_breadcrumb_trail( array $trail, WP_Post $post )` filter: the breadcrumb trail of a single post, for content whose parents are not its archive or category. The visible breadcrumbs and the `BreadcrumbList` both follow it. ([#46](https://github.com/the-another/seo/issues/46))
+- `taseo_social_product( array $values, int $product_id )` filter: the `price` and `availability` a product page states in Open Graph. An empty value prints no tag. ([#46](https://github.com/the-another/seo/issues/46))
+- The site's Organization or Person node states its `url`. ([#46](https://github.com/the-another/seo/issues/46))
+
+### Fixed
+
+- A product without a price no longer prints an empty `product:price:amount`, nor a currency for it. ([#46](https://github.com/the-another/seo/issues/46))
+
 ## [1.11.0] - 2026-12-24
 
 ### Added
