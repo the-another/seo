@@ -12,6 +12,7 @@ use TheAnother\Plugin\SEO\Breadcrumbs\BreadcrumbTrail;
 use TheAnother\Plugin\SEO\Meta\CurrentContext;
 use TheAnother\Plugin\SEO\Meta\ImageResolver;
 use TheAnother\Plugin\SEO\Meta\MetaOutput;
+use TheAnother\Plugin\SEO\Meta\PriceCurrency;
 use TheAnother\Plugin\SEO\Settings\Settings;
 
 /**
@@ -328,7 +329,7 @@ class SchemaGraph {
 					'@type'         => 'Offer',
 					'url'           => $permalink,
 					'price'         => $price,
-					'priceCurrency' => (string) get_woocommerce_currency(),
+					'priceCurrency' => PriceCurrency::for_product( (int) $ctx['object_id'] ),
 					'availability'  => $product->is_in_stock() ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
 				);
 			}
