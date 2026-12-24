@@ -4,7 +4,7 @@ Tags: seo, open graph, schema, sitemap, breadcrumbs
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.3
-Stable tag: 1.11.0
+Stable tag: 1.12.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,11 @@ Reinstalling after a delete works fine — activation recreates the tables and t
 
 == Changelog ==
 
+
+
+= 1.12.0 - 2026-12-24 =
+* New: taseo_social_product and taseo_breadcrumb_trail filters.
+* Fix: the Organization schema has a url, and no empty Open Graph price tags are printed.
 
 = 1.11.0 - 2026-12-24 =
 * New: IndexNow submissions for published, changed and removed pages, off by default.

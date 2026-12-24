@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-24
+
 ### Added
 
 - `taseo_breadcrumb_trail( array $trail, WP_Post $post )` filter: the breadcrumb trail of a single post, for content whose parents are not its archive or category. The visible breadcrumbs and the `BreadcrumbList` both follow it. ([#46](https://github.com/the-another/seo/issues/46))
@@ -241,7 +243,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Breadcrumbs block.
 - Chunked static XML sitemaps.
 
-[Unreleased]: https://github.com/the-another/seo/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/the-another/seo/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/the-another/seo/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/the-another/seo/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/the-another/seo/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/the-another/seo/compare/v1.9.0...v1.10.0
